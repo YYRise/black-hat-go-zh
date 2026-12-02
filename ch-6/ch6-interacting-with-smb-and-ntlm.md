@@ -90,3 +90,84 @@ type Message struct {
 *清单 6-1：一个需要对不同字段使用不同编码的假想结构体*
 
 问题的关键在于，`Message` 结构体中的所有类型没法用同一种编码方案来编码：`Foo` 类型的 `B` 要求使用 ASN.1 编码，其他字段却不是。
+
+#### 编写自定义的序列化和反序列化接口
+
+<!-- 待译：PDF 第 164 页，"Recall from previous chapters…" 起的两段，引出清单 6-2 -->
+
+```go
+type BinaryMarshallable interface { ❶
+	MarshalBinary(*Metadata) ([]byte, error) ❷
+	UnmarshalBinary([]byte, *Metadata) error ❸
+}
+```
+
+*清单 6-2：要求实现自定义序列化和反序列化方法的接口定义*
+
+<!-- 待译：PDF 第 164 页，清单 6-2 之后的一段（❶❷❸ 的说明） -->
+
+#### 封装接口
+
+<!-- 待译：PDF 第 164 页，"Any type that implements the BinaryMarshallable interface…" 一段，引出清单 6-3 -->
+
+```go
+func marshal(v interface{}, meta *Metadata) ([]byte, error) {
+	--snip--
+	bm, ok := v.(BinaryMarshallable) ❶
+	if ok {
+		// Custom marshallable interface found.
+		buf, err := bm.MarshalBinary(meta) ❷
+		if err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	--snip--
+}
+
+--snip--
+
+func unmarshal(buf []byte, v interface{}, meta *Metadata) (interface{}, error) {
+	--snip--
+	bm, ok := v.(BinaryMarshallable) ❸
+	if ok {
+		// Custom marshallable interface found.
+		if err := bm.UnmarshalBinary(buf, meta) ❹; err != nil {
+			return nil, err
+		}
+		return bm, nil
+	}
+	--snip--
+}
+```
+
+*清单 6-3：使用类型断言执行自定义的数据序列化和反序列化（[/ch-6/smb/smb/encoder/encoder.go](https://github.com/blackhat-go/bhg/blob/master/ch-6/smb/smb/encoder/encoder.go)）*
+
+<!-- 待译：PDF 第 165 页，"Listing 6-3 details only a subsection…" 一段（❶–❹ 的说明） -->
+
+#### 强制使用 ASN.1 编码
+
+<!-- 待译：PDF 第 165 页，"Forcing ASN.1 Encoding" 下的一段，引出清单 6-4 -->
+
+```go
+func (f *Foo) MarshalBinary(meta *encoder.Metadata) ([]byte, error) {
+	buf, err := asn1.Marshal(*f) ❶
+	if err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+func (f *Foo) UnmarshalBinary(buf []byte, meta *encoder.Metadata) error {
+	data := Foo{}
+	if _, err := asn1.Unmarshal(buf, &data) ❷; err != nil {
+		return err
+	}
+	*f = data
+	return nil
+}
+```
+
+*清单 6-4：为 ASN.1 编码实现 `BinaryMarshallable` 接口*
+
+<!-- 待译：PDF 第 165–166 页，清单 6-4 之后到 "Understanding Metadata and Referential Fields" 之前的段落 -->
