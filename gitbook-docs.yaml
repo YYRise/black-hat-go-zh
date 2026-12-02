@@ -1,0 +1,11 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+site:
+  title: black-hat-go
+  structure:
+    - type: space
+      key: space-1
+      title: black-hat-go
+      path: black-hat-go
+      default: true
+      content:
+        directory: ./
