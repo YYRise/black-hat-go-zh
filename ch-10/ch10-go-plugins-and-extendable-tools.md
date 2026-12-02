@@ -1,55 +1,60 @@
-# 第10章：Go插件和可扩展工具
+# 第10章：Go 插件和可扩展工具
 
-许多安全工具都构建为 _frameworks_ ——核心组件，抽象级别的构建可以容易地扩展他们的功能。仔细想想，这其实对安全从业人员来说很有意义。该行业在不断变化；社区总是在发明新的漏洞和技术，以避免检测，创造一个高度动态和有点不可预测的景观。但是，通过使用插件和扩展，工具开发人员可以在一定程度上保证他们的产品不会过时。通过重用工具的核心组件而不用再进行繁琐的重写，可以通过可插拔的系统优雅地处理行业发展。
+## 摘要
 
-这一点，再加上大量的社区参与，可以说是 **Metasploit Framework** 成功老化的原因。见鬼，即使是像Tenable这样的商业企业，也看到了创造可扩展产品的价值；Tenable 依赖于一个插件为基础的系统，在其 Nessus 漏洞扫描器中执行签名检查。
+许多安全工具都构建为框架（framework）：核心组件带有一层抽象，使你可以轻松扩展其功能。仔细想想，这对安全从业人员其实很有意义。这个行业一直在变化，社区不断发明新的漏洞利用和规避检测的技术，形成一个高度动态且有些难以预测的局面。而借助插件和扩展，工具开发者可以在一定程度上让产品不过时：重用工具的核心组件，免去繁琐的重写，通过可插拔的系统从容应对行业的演进。
 
-在本章中，将用Go创建两个漏洞扫描器扩展。首先，使用本地Go插件系统并显式地将代码编译为共享对象。然后，使用嵌入的Lua系统重新构建相同的插件，该系统比本地Go插件系统更早。记住，与用其他语言\(如Java和Python\)创建插件不同，在Go中创建插件是一个相当新的构造。本地支持插件从Go版本1.8开始。而且，直到版本1.10才可以将这些插件创建为Windows动态链接库\(DLLs\)。确保使用最新颁布的Go，以便本章中的例子可以正常运行。
+这一点，加上社区的大量参与，可以说正是 Metasploit Framework 能够历久弥新的原因。甚至连 Tenable 这样的商业公司，也看到了可扩展产品的价值：Tenable 在其 Nessus 漏洞扫描器中，依靠基于插件的系统来执行特征检查。
 
-## 使用Go本地插件系统
+在本章中，你将用 Go 创建两个漏洞扫描器扩展。首先使用 Go 原生的插件系统，并显式地把代码编译为共享对象；然后使用嵌入式的 Lua 系统重新构建同一个插件，Lua 的这种方式比 Go 原生插件系统出现得更早。请记住，与用 Java、Python 等其他语言创建插件不同，在 Go 中创建插件是一个相当新的机制。Go 从 1.8 版本开始才原生支持插件，而直到 1.10 版本，才可以把插件创建为 Windows 动态链接库（DLL）。请确保你使用的是最新版本的 Go，这样本章的所有示例才能按预期运行。
 
-Go在版本1.8之前，不支持插件或动态运行时代码可扩展性。虽然像Java这样的语言允许执行程序来实例化导入的类型并调用它们的函数时加载类或JAR文件，但是Go没有提供这样的奢侈。虽然有时可以通过接口实现来扩展功能，但是不能真正动态地加载和执行代码本身。相反，需要在编译期时正确地包含它。作为一个例子，无法复制这里显示的Java功能，它从一个文件动态加载一个类，实例化类，并在实例上调用 `someMethod()` ：
+## 使用 Go 原生插件系统
+
+在 Go 1.8 之前，这门语言不支持插件，也不支持运行时动态扩展代码。Java 等语言允许程序在执行时加载类文件或 JAR 文件，实例化导入的类型并调用其函数，而 Go 没有提供这样的便利。虽然有时可以通过接口实现等方式扩展功能，但你无法真正动态地加载并执行代码本身，必须在编译期就把它正确地包含进来。例如，下面这段 Java 代码从文件中动态加载一个类，实例化该类，并在实例上调用 `someMethod()`，当时在 Go 中无法复现这种功能：
 
 ```java
 File file = new File("/path/to/classes/");
 URL[] urls = new URL[]{file.toURL()};
 ClassLoader cl = new URLClassLoader(urls);
-Class clazz = cl.loadClass("com.example.MyClass"); clazz.getConstructor().newInstance().someMethod();
+Class clazz = cl.loadClass("com.example.MyClass");
+clazz.getConstructor().newInstance().someMethod();
 ```
 
-幸运的是，Go的新版本能够模拟这一功能，允许开发人员显式地编译代码以作为插件使用。具体来说，在版本1.10之前，插件系统只能在Linux上工作，因此必须在Linux上部署可扩展框架。Go的插件是在构建过程中作为共享对象创建的。要生成共享对象，输入以下构建命令，该命令将 `plugin` 提供给 `buildmode` 选项：
+幸运的是，较新版本的 Go 能够模拟这一功能，允许开发者显式地把代码编译为插件使用。不过仍有限制：具体来说，在 1.10 版本之前，插件系统只能在 Linux 上工作，所以你只能把可扩展框架部署在 Linux 上。
 
-```sh
+Go 的插件在构建过程中以共享对象的形式创建。要生成共享对象，输入下面的构建命令，把 `plugin` 作为 `buildmode` 选项的值：
+
+```bash
 $ go build -buildmode=plugin
 ```
 
-或者，要构建Windows DLL，使用 `c-shared` 作为 `buildmode` 选项:
+或者，要构建 Windows DLL，使用 `c-shared` 作为 `buildmode` 选项：
 
-```sh
+```bash
 $ go build -buildmode=c-shared
 ```
 
-要构建Windows DLL，您的程序必须满足某些导出函数的约定，还必须导入C库。我们让您自己探索这些细节。在本章中，我们只关注Linux插件的变体，因为我们将在第12章演示如何加载和使用 DLL。
+要构建 Windows DLL，你的程序必须遵循某些导出函数的约定，还必须导入 C 库。这些细节留给你自己去研究。本章基本只关注 Linux 版本的插件，因为我们会在第 12 章演示如何加载和使用 DLL。
 
-在编译到DLL或共享对象之后，一个单独的程序可以在运行时加载和使用插件。可以访问任何导出的函数。使用Go的插件包可以与共享对象的导出功能交互。包中的功能简单明了。要使用插件，请按照下列步骤：
+编译成 DLL 或共享对象之后，另一个程序就可以在运行时加载并使用这个插件，所有导出的函数都可以访问。要与共享对象导出的功能交互，你需要使用 Go 的 `plugin` 包，其功能简单明了。使用插件的步骤如下：
 
-1. 调用 `plugin.Open(filename string) 来打开共享对象文件， 创建`plugin.Plugin\` 实例。
-2. `plugin.Plugin` 调用 `Lookup(symbolName string)` 通过名字来检索 Symbol （这是导出函数的变体）。
-3. 使用类型断言将泛型的 Symbol 转换为程序期望的类型。
-4. 根据需要使用转换后的结果对象。
+1. 调用 `plugin.Open(filename string)` 打开共享对象文件，创建一个 `*plugin.Plugin` 实例。
+2. 在 `*plugin.Plugin` 实例上调用 `Lookup(symbolName string)`，按名称检索一个 Symbol（即导出的变量或函数）。
+3. 使用类型断言，把泛型的 Symbol 转换为程序期望的类型。
+4. 按需使用转换后得到的对象。
 
-可能已经注意到，对 `Lookup()` 的调用需要使用者提供符号名。这意味着使用者必须预定义，且希望能公开的命名方案。可以将其看作一个定义好的API或通用接口，插件将会遵循这些接口。如果没有标准的命名方案，新的插件将对使用者代码进行更改，从而破坏基于插件的系统的整个目的。
+你可能已经注意到，调用 `Lookup()` 需要使用方提供符号名。这意味着使用方必须有一套预先定义、并且最好公开的命名方案。可以把它看作一种定义好的 API 或通用接口，插件需要遵循它。如果没有标准的命名方案，每增加一个新插件都要修改使用方的代码，这就违背了基于插件的系统的初衷。
 
-在下面的示例中，期望插件定义一个名为 `New()` 的导出函数，该函数返回特定的接口类型。这样，就可以对引导过程进行标准化。将句柄返回到接口能够以可预料的方式调用对象上的函数。
+在接下来的示例中，你应当让插件定义一个名为 `New()` 的导出函数，它返回某个特定的接口类型。这样就可以把引导过程标准化。拿到一个接口的句柄后，我们就能以可预期的方式调用对象上的函数。
 
-现在开始创建可插拔的漏洞扫描器。每个插件实现单个检测逻辑。主扫描器代码将通过从文件系统上的单个目录中读取插件来启动处理。要使这一切正常运行，将使用两个独立的存储库:一个用于插件，另一个用于使用插件的主程序。
+现在开始创建可插拔的漏洞扫描器。每个插件实现各自的特征检查逻辑，主扫描器代码则通过读取文件系统上某个目录中的插件来启动整个流程。为此，你需要两个独立的仓库：一个放插件，另一个放使用这些插件的主程序。
 
 ### 创建主程序
 
-从主程序开始，在其上添加插件。这有助于理解创建插件过程。设置存储库的目录结构，如下显示：
+先从主程序开始，之后再把插件挂接上去。这有助于你理解编写插件的过程。按下面所示设置仓库的目录结构：
 
-```sh
-$ tree 
+```text
+$ tree
 .
 --- cmd
     --- scanner
@@ -59,374 +64,379 @@ $ tree
     --- scanner.go
 ```
 
-_cmd/scanner/main.go_ 文件是命令行工具。它加载插件并启动扫描。_plugins_ 目录包含动态加载的所有共享对象，以调用各种漏洞签名检查。 _scanner/scanner.go_ 文件中定义插件和主扫描器使用的数据类型。将数据存放在自己的包中更易用些。
+`cmd/scanner/main.go` 文件是你的命令行工具，它会加载插件并发起扫描。`plugins` 目录包含所有共享对象，你会动态加载它们，来调用各种漏洞特征检查。`scanner/scanner.go` 文件用来定义插件和主扫描器共用的数据类型。把这些数据放进单独的包里，使用起来会更方便一些。
 
-清单10-1是 _scanner.go_ 文件的内容。
+清单 10-1 展示了 `scanner.go` 文件的内容。（所有以 `/` 为根路径给出的代码清单，都位于 GitHub 仓库 `https://github.com/blackhat-go/bhg/` 中。）
 
 ```go
 package scanner
 
-// Scanner defines an interface to which all checks adhere 
-type Checker interface {
-    Check(host string, port uint64) *Result 
+// Scanner defines an interface to which all checks adhere
+❶ type Checker interface {
+	❷ Check(host string, port uint64) *Result
 }
-// Result defines the outcome of a check 
-type Result struct {
-    Vulnerable bool
-    Details    string
+
+// Result defines the outcome of a check
+❸ type Result struct {
+	Vulnerable bool
+	Details    string
 }
 ```
 
-清单 10-1: 定义核心扫描器类型 \([https://github.com/blackhat-go/bhg/ch-10/plugin-core/scanner/scanner.go/](https://github.com/blackhat-go/bhg/ch-10/plugin-core/scanner/scanner.go/)\)
+*清单 10-1：定义核心扫描器类型（[/ch-10/plugin-core/scanner/scanner.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/plugin-core/scanner/scanner.go)）*
 
-在这个名为 _scanner_ 的包中定义了两个类型。第一个是 `Checker` 接口。该接口定义了 `Check()` 这一个方法，参数为 `host` 和 `port`，返回值为 `Result` 指针。`Result` 类型被定义为 `struct`。其目的是追踪检查的结果。服务易受攻击吗?在记录、验证或利用缺陷时，哪些细节是相关的?
+在这个名为 `scanner` 的包中，你定义了两个类型。第一个是名为 `Checker` 的接口 ❶。该接口定义了唯一的方法 `Check()` ❷，它接收主机和端口两个参数，返回一个指向 `Result` 的指针。`Result` 类型被定义为结构体 ❸，用来记录检查的结果：服务是否存在漏洞？在记录、验证或利用该缺陷时，有哪些相关的细节？
 
-将接口视为某种契约或蓝图；插件随意实现 `Check()` 函数，只要返回 `Result` 指针。插件实现的逻辑基于每个插件的漏洞检查逻辑。例如，检查Java反序列化问题的插件可以实现适当的HTTP调用，而检查默认SSH凭据的插件可以对SSH服务发起密码猜测攻击。这就是抽象的力量！
+你可以把这个接口看作某种契约或蓝图：只要返回指向 `Result` 的指针，插件就可以随意实现 `Check()` 函数。插件的具体实现逻辑取决于各自的漏洞检查逻辑。例如，检查 Java 反序列化问题的插件可以发出相应的 HTTP 调用，而检查 SSH 默认凭证的插件可以对 SSH 服务发起密码猜测攻击。这就是抽象的力量！
 
-接下来，回顾一下 \*cmd/scanner/main.go 。该文件中使用插件\(清单10-2\)。
+接下来看一下使用这些插件的 `cmd/scanner/main.go`（清单 10-2）。
 
 ```go
-const PluginsDir = "../../plugins/"
+const PluginsDir = "../../plugins/" ❶
 
 func main() {
-    var (
-        files []os.FileInfo
-        err   error
-        p     *plugin.Plugin
-        n     plugin.Symbol
-        check scanner.Checker
-        res   *scanner.Result
-    )
-    if files, err = ioutil.ReadDir(PluginsDir); err != nil {
-        log.Fatalln(err)
-    }
+	var (
+		files []os.FileInfo
+		err   error
+		p     *plugin.Plugin
+		n     plugin.Symbol
+		check scanner.Checker
+		res   *scanner.Result
+	)
+	if files, err = ioutil.ReadDir(PluginsDir) ❷; err != nil {
+		log.Fatalln(err)
+	}
 
-    for idx := range files {
-        fmt.Println("Found plugin: " + files[idx].Name())
-        if p, err = plugin.Open(PluginsDir + "/" + files[idx].Name()); err != nil {
-            log.Fatalln(err)
-        }
+	for idx := range files { ❸
+		fmt.Println("Found plugin: " + files[idx].Name())
+		if p, err = plugin.Open(PluginsDir + "/" + files[idx].Name()) ❹; err != nil {
+			log.Fatalln(err)
+		}
 
-        if n, err = p.Lookup("New"); err != nil {
-            log.Fatalln(err)
-        }
+		if n, err = p.Lookup("New") ❺; err != nil {
+			log.Fatalln(err)
+		}
 
-        newFunc, ok := n.(func() scanner.Checker)
-        if !ok {
-            log.Fatalln("Plugin entry point is no good. Expecting: func New() scanner.Checker{ ... }")
-        }
-        check = newFunc()
-        res = check.Check("10.0.1.20", 8080)
-        if res.Vulnerable {
-            log.Println("Host is vulnerable: " + res.Details)
-        } else {
-            log.Println("Host is NOT vulnerable")
-        }
-    }
+		newFunc, ok := n.(func() scanner.Checker) ❻
+		if !ok {
+			log.Fatalln("Plugin entry point is no good. Expecting: func New() scanner.Checker{ ... }")
+		}
+		check = newFunc() ❼
+		res = check.Check("10.0.1.20", 8080) ❽
+		if res.Vulnerable { ❾
+			log.Println("Host is vulnerable: " + res.Details)
+		} else {
+			log.Println("Host is NOT vulnerable")
+		}
+	}
 }
 ```
 
-清单 10-2: 运行插件的扫描器客户端 \([https://github.com/blackhat-go/bhg/ch-10/plugin-core/cmd/scanner/main.go/](https://github.com/blackhat-go/bhg/ch-10/plugin-core/cmd/scanner/main.go/)\)
+*清单 10-2：运行插件的扫描器客户端（[/ch-10/plugin-core/cmd/scanner/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/plugin-core/cmd/scanner/main.go)）*
 
-代码从定义插件所在的位置开始。这种情况下使用的是硬编码。当然也可以改进代码，从参数或环境变量中读入该值。使用该变量调用 `ioutil.ReadDir(PluginDir)` 来获取文件列表，然后再遍历插件文件。对每个文件，使用Go的 `plugin` 包通过调用 `plugin.Open()` 来读取插件。如果成功的话，就会有一个 `*plugin.Plugin` 实例，将该实例赋值给变量 `p` 。调用 `p.Lookup("New")` 来查找符号名为 `New` 的插件。
+代码首先定义了插件所在的位置 ❶。这里是硬编码的，你当然可以改进代码，让它从参数或环境变量中读取这个值。接着用这个变量调用 `ioutil.ReadDir(PluginsDir)` 获取文件列表 ❷，然后遍历每个插件文件 ❸。对每个文件，使用 Go 的 `plugin` 包，通过调用 `plugin.Open()` 读取插件 ❹。如果成功，就会得到一个 `*plugin.Plugin` 实例，把它赋值给变量 `p`。然后调用 `p.Lookup("New")`，在插件中查找名为 `New` 的符号 ❺。
 
-正如在前面的高级概述中提到的，这个符号查找约定需要主程序提供符号的明确的名称作为参数，意味着插件有相同名称的导出符号——在本例中，主程序查找的符号名字为 `New` 。此外，很快就会看到，代码期望符号是一个函数，该函数将返回 `scanner.Checker` 的具体实现，该接口在前一节中讨论过。
+正如前面的概述中提到的，这种符号查找约定要求主程序以参数的形式提供符号的明确名称，也就是说，你期望插件中有一个同名的导出符号。在本例中，主程序查找的是名为 `New` 的符号。此外，你很快就会看到，代码期望这个符号是一个函数，它返回前一节讨论过的 `scanner.Checker` 接口的具体实现。
 
-假定插件已经含有名为 `New` 的符号，对符号进行类型断言，将其转成 `func() scanner.Checker` 类型。即，期望符号是一个返回实现了 `scanner.Checker` 的对象的函数。将转换后的值赋给一个名为 `newFunc` 的变量。然后调用它，并将返回值赋值给变量 `check` 。幸亏类型断言，才能判断是否符合 `scanner.Checker` 接口，所以必须要实现 `Check()` 函数。调用并传参目标主机和端口。结果为 `*scanner.Result` ，赋值给变量 `res` 并检查以确定服务是否容易受到攻击。
+假定插件中有名为 `New` 的符号，接下来对该符号做类型断言，尝试把它转换为 `func() scanner.Checker` 类型 ❻。也就是说，你期望这个符号是一个函数，它返回实现了 `scanner.Checker` 的对象。把转换后的值赋给名为 `newFunc` 的变量，然后调用它，并把返回值赋给变量 `check` ❼。多亏了类型断言，你知道 `check` 满足 `scanner.Checker` 接口，所以它一定实现了 `Check()` 函数。传入目标主机和端口，调用该函数 ❽。返回的结果是 `*scanner.Result`，用变量 `res` 接收，并通过检查它来判断服务是否存在漏洞 ❾。
 
-注意，这个过程是通用的；它使用类型断言和接口来创建一个结构，通过这个结构可以动态地调用插件。代码中没有专门的单个漏洞签名或用于检查漏洞是否存在的方法。相反，已经对功能进行了足够的抽象，以至于插件开发人员可以创建独立的插件来执行工作单元，而不需要了解其他插件，甚至不需要了解使用应用程序。插件作者必须关心的惟一一件事是正确地创建导出的 `New()` 函数和实现 `scann . checker` 的类型。来看一下实现这一点的插件。
+注意，这个过程是通用的：它利用类型断言和接口构建了一种结构，通过它可以动态地调用插件。代码中没有任何内容专属于某个漏洞特征，或者某种检查漏洞是否存在的方法。相反，你已经把功能抽象到了这样的程度：插件开发者可以创建独立的插件来完成各自的工作单元，而不必了解其他插件，甚至不必深入了解使用它们的应用程序。插件作者唯一需要关心的，就是正确地创建导出的 `New()` 函数，以及一个实现 `scanner.Checker` 的类型。下面来看一个正是这样做的插件。
 
 ### 构建密码猜测插件
 
-插件（清单10-3）对 Apache Tomcat Manager 登录入口进行密码猜测攻击。这也是黑客喜欢攻击的目标，这种入口通常将其配置为容易猜测的凭证。有了有效的凭证，黑客就可以在底层系统上可靠地执行任意代码。黑客非常容易获胜。
+这个插件（清单 10-3）对 Apache Tomcat Manager 登录入口发起密码猜测攻击。这个入口是攻击者的最爱，因为它常被配置为接受容易猜到的凭证。有了有效凭证，攻击者就能在底层系统上可靠地执行任意代码，对攻击者来说是一次轻松的胜利。
 
-在对代码的审查中，没有涉及到漏洞测试的具体细节，因为实际上只是一系列发送到特定URL的HTTP请求。相反，主要专注于满足可插入扫描器的接口需求。
+在审查代码时，我们不会介绍漏洞测试的具体细节，因为它实际上只是向特定 URL 发出的一系列 HTTP 请求。我们主要关注如何满足可插拔扫描器的接口要求。
 
 ```go
 import (
-    // Some snipped for brevity 
-    "github.com/bhg/ch-10/plugin-core/scanner" u
+	// Some snipped for brevity
+	"github.com/bhg/ch-10/plugin-core/scanner" ❶
 )
 
 var Users = []string{"admin", "manager", "tomcat"}
 var Passwords = []string{"admin", "manager", "tomcat", "password"}
 
-// TomcatChecker implements the scanner.Check interface. Used for guessing Tomcat creds 
-type TomcatChecker struct{}
+// TomcatChecker implements the scanner.Check interface. Used for guessing Tomcat creds
+type TomcatChecker struct{} ❷
 
 // Check attempts to identify guessable Tomcat credentials
-func (c *TomcatChecker) Check(host string, port uint64) *scanner.Result {
-    var (
-        resp *http.Response err error
-        url string
-        res *scanner.Result 
-        client *http.Client 
-        req *http.Request
-    )
-    log.Println("Checking for Tomcat Manager...") 
-    res = new(scanner.Result)
-    url = fmt.Sprintf("http://%s:%d/manager/html", host, port) 
-    if resp, err = http.Head(url); err != nil {
-        log.Printf("HEAD request failed: %s\n", err)
-        return res 
-    }
-    log.Println("Host responded to /manager/html request")
-    // Got a response back, check if authentication required
-    if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") == "" {
-        log.Println("Target doesn't appear to require Basic auth.")
-        return res 
-    }
+func (c *TomcatChecker) Check(host string, port uint64) *scanner.Result { ❸
+	var (
+		resp   *http.Response
+		err    error
+		url    string
+		res    *scanner.Result
+		client *http.Client
+		req    *http.Request
+	)
+	log.Println("Checking for Tomcat Manager...")
+	res = new(scanner.Result) ❹
+	url = fmt.Sprintf("http://%s:%d/manager/html", host, port)
+	if resp, err = http.Head(url); err != nil {
+		log.Printf("HEAD request failed: %s\n", err)
+		return res
+	}
+	log.Println("Host responded to /manager/html request")
+	// Got a response back, check if authentication required
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") == "" {
+		log.Println("Target doesn't appear to require Basic auth.")
+		return res
+	}
 
-    // Appears authentication is required. Assuming Tomcat manager. Guess passwords... 
-    log.Println("Host requires authentication. Proceeding with password guessing...") 
-    client = new(http.Client)
-    if req, err = http.NewRequest("GET", url, nil); err != nil {
-        log.Println("Unable to build GET request")
-        return res 
-    }
-    for _, user := range Users {
-        for _, password := range Passwords {
-            req.SetBasicAuth(user, password)
-            if resp, err = client.Do(req); err != nil {
-                log.Println("Unable to send GET request")
-                continue 
-            }
-            if resp.StatusCode == http.StatusOK {y
-                res.Vulnerable = true
-                res.Details = fmt.Sprintf("Valid credentials found - %s:%s", user, password) 
-                return res
-            } 
-        }
-    }
-    return res 
+	// Appears authentication is required. Assuming Tomcat manager. Guess passwords...
+	log.Println("Host requires authentication. Proceeding with password guessing...")
+	client = new(http.Client)
+	if req, err = http.NewRequest("GET", url, nil); err != nil {
+		log.Println("Unable to build GET request")
+		return res
+	}
+	for _, user := range Users {
+		for _, password := range Passwords {
+			req.SetBasicAuth(user, password)
+			if resp, err = client.Do(req); err != nil {
+				log.Println("Unable to send GET request")
+				continue
+			}
+			if resp.StatusCode == http.StatusOK { ❺
+				res.Vulnerable = true
+				res.Details = fmt.Sprintf("Valid credentials found - %s:%s", user, password)
+				return res
+			}
+		}
+	}
+	return res
 }
-// New is the entry point required by the scanner 
-func New() scanner.Checker {
-    return new(TomcatChecker) 
+
+// New is the entry point required by the scanner
+func New() scanner.Checker { ❻
+	return new(TomcatChecker)
 }
 ```
 
-清单 10-3: 创建源生地 Tomcat 凭证猜测插件 \([https://github.com/blackhat-go/bhg/ch-10/plugin-tomcat/main.go/](https://github.com/blackhat-go/bhg/ch-10/plugin-tomcat/main.go/)\)
+*清单 10-3：以原生方式创建 Tomcat 凭证猜测插件（[/ch-10/plugin-tomcat/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/plugin-tomcat/main.go)）*
 
-首先，需要导入前面详细介绍过的 `scanner` 包。该包定义 `Checker` 接口和将要构建的 `Result` 结构体。首先定义名为 `TomcatChecker` 的一个空 `struct` 类型来实现 `Checker` 。要想满足 `Checker` 接口的实现需求，创建方法匹配 `Check(host string, port uint64) *scanner.Result` 。使用这些代码执行所有通用的漏洞检查逻辑。
+首先，你需要导入前面详细介绍过的 `scanner` 包 ❶。这个包定义了 `Checker` 接口和你要构建的 `Result` 结构体。要创建 `Checker` 的实现，先定义一个名为 `TomcatChecker` 的空结构体类型 ❷。为了满足 `Checker` 接口的实现要求，创建一个与所需签名 `Check(host string, port uint64) *scanner.Result` 相匹配的方法 ❸。你在这个方法中执行所有自定义的漏洞检查逻辑。
 
-由于期望返回 `*scanner.Result` ，初始化，并将其赋值给名为 `res` 的变量。如果条件满足——即，如果检查验证了可猜测的凭证，则确认了漏洞，将 `res.Vulnerable` 设置为 `true`，将 `res.Details` 设置为含有可识别的凭证的消息。如果漏洞不是可识别的，那么返回的实例的 `res.Vulnerable` 将被设置为默认的状态——`false` 。
+由于需要返回 `*scanner.Result`，你先初始化一个，赋值给名为 `res` 的变量 ❹。如果条件满足，即检查验证了存在可猜测的凭证，漏洞得到确认 ❺，就把 `res.Vulnerable` 设置为 `true`，并把 `res.Details` 设置为包含所发现凭证的消息。如果没有发现漏洞，返回的实例中 `res.Vulnerable` 会保持默认状态 `false`。
 
-最后，定义了需要导出的函数 `New() *scanner .Checker`。这符合扫描器调用 `Lookup()` 所设置的预期，以及实例化插件定义的`TomcatChecker` 所需要的类型断言和转换。这个基本入口点只是返回一个新的 `*TomcatChecker`（由于其实现了所必须的 `Check() 方法，因此恰好是一个`scanner.Checker\`）。
+最后，你定义了必需的导出函数 `New() scanner.Checker` ❻。它符合扫描器调用 `Lookup()` 时设定的预期，也符合实例化插件所定义的 `TomcatChecker` 所需的类型断言和转换。这个基本的入口点只是返回一个新的 `*TomcatChecker`（由于它实现了必需的 `Check()` 方法，所以它恰好就是一个 `scanner.Checker`）。
 
 ### 运行扫描器
 
-既然已经创建了插件和使用它的主程序，那就编译插件，使用-o选项将编译后的共享对象定向到扫描程序的插件目录：
+现在插件和使用它的主程序都已创建完毕，接下来编译插件，使用 `-o` 选项把编译出的共享对象输出到扫描器的插件目录：
 
-```sh
+```bash
 $ go build -buildmode=plugin -o /path/to/plugins/tomcat.so
 ```
 
-然后运行扫描器 （cmd/scanner/main.go）来确认它能识别出插件，加载插件，并且执行插件的 `Check()` 方法：
+然后运行扫描器（`cmd/scanner/main.go`），确认它能识别并加载插件，并执行插件的 `Check()` 方法：
 
-```sh
+```bash
 $ go run main.go
 Found plugin: tomcat.so
 2020/01/15 15:45:18 Checking for Tomcat Manager...
 2020/01/15 15:45:18 Host responded to /manager/html request
-2020/01/15 15:45:18 Host requires authentication. Proceeding with password guessing... 2020/01/15 15:45:18 Host is vulnerable: Valid credentials found - tomcat:tomcat
+2020/01/15 15:45:18 Host requires authentication. Proceeding with password guessing...
+2020/01/15 15:45:18 Host is vulnerable: Valid credentials found - tomcat:tomcat
 ```
 
-能看到上面的输出吗？成功了！扫描器能够调用插件中的代码。可以在插件的目录中放入任意的插件了。扫描器能够尝试读取每个插件并启动漏洞检查功能。
+看到了吗？成功了！扫描器能够调用插件中的代码。你可以往插件目录里放任意数量的其他插件，扫描器会尝试读取每一个插件并启动其漏洞检查功能。
 
-代码有几处可以改进的地方。留给读者做为练习。可以从下面几个地方入手：
+我们开发的代码还有不少可以改进的地方，这些改进留给你作为练习。建议你尝试以下几项：
 
-1. 创建检查不同漏洞的插件。 
-2. 为方便更广泛的测试，添加动态主机列表及其开放端口。
-3. 增强代码以只调用适用的插件。目前，代码将调用给定主机和端口的所有插件。这不是很理想。例如，如果目标端口不是HTTP或HTTPS，则不希望调用Tomcat检查。
-4. 将插件系统转换为在Windows上运行，使用DLL作为插件类型。
+1. 创建一个检查其他漏洞的插件。
+2. 增加动态提供主机列表及其开放端口的功能，以便进行更广泛的测试。
+3. 增强代码，使其只调用适用的插件。目前代码会对给定的主机和端口调用所有插件，这并不理想。例如，如果目标端口不是 HTTP 或 HTTPS，你就不会想调用 Tomcat 检查。
+4. 把插件系统改造为在 Windows 上运行，使用 DLL 作为插件类型。
 
-在下一节中，将在一个不同的、非正式的插件系统：**Lua** 中构建相同的漏洞检查插件。
+在下一节中，你将在另一种非官方的插件系统 Lua 中，构建同样的漏洞检查插件。
 
-## 在**Lua**中构建插件
+## 用 Lua 构建插件
 
-使用Go原生的`buildmode`创建可插拔的程序时有一定的局限性，特别由于可移植性不是很好，意味着插件不能很好的交叉编译。在本节中，我们将使用Lua创建插件来弥补这一不足。Lua是脚本语言，用来扩展各种的工具。Lua易于嵌入，强大，快速，并且友好的文档。像Nmap 和 Wireshark 这些安全工具使用Lua创建插件，和现在我们做的一样。更多的信息查看官方网站 [https://www.lua.org/](https://www.lua.org/) 。
+使用 Go 原生的 `buildmode` 特性来创建可插拔程序有一些局限，特别是它的可移植性不太好，也就是说，插件可能无法很好地交叉编译。在本节中，我们将介绍一种克服这一缺陷的办法：改用 Lua 来创建插件。Lua 是一种用来扩展各种工具的脚本语言，它本身易于嵌入、功能强大、速度快，而且文档完善。Nmap 和 Wireshark 等安全工具就用它来创建插件，和我们现在要做的一样。更多信息请参阅官方网站 [https://www.lua.org/](https://www.lua.org/)。
 
-要在Go中使用Lua，须使用第三方包 `gopher-lua` ，该包能够用Go直接编译并执行Lua。输入以下内容，将其安装在系统上：
+要在 Go 中使用 Lua，你需要使用第三方包 `gopher-lua`，它能够直接在 Go 中编译并执行 Lua 脚本。输入下面的命令把它安装到系统上：
 
-```sh
+```bash
 $ go get github.com/yuin/gopher-lua
 ```
 
-现在，请注意，可移植性带来的代价是复杂性的增加。这是因为Lua没有隐式方式来调用程序或各种Go包中的函数，并且不知道数据类型。为了解决这个问题，必须从两种设计模式中选择一种：
+现在要提醒你，可移植性的代价是复杂度的增加。这是因为 Lua 没有隐式的方式去调用你的程序或各种 Go 包中的函数，也不了解你的数据类型。为了解决这个问题，你必须在两种设计模式中选择一种：
 
-1. 调用Lua插件中的单个入口点，并让插件通过其他Lua包调用任意的辅助方法（比如那些需要发出HTTP请求的）。这样能使主程序简单，但这会降低可移植性，并可能使依赖项管理成为一场噩梦。例如，如果Lua插件需要第三方依赖项，而该依赖包没有作为核心的Lua包安装，该怎么办？在移植到其他系统时，插件会崩溃。同样地，如果两个单独的插件需要不同版本的包时又该怎么办？
-2. 在主程序中，封装辅助函数（例如 `net/http` 包的函数）的方式暴露接口，插件可以通过接口进行交互。当然，这需要编写大量代码来公开所有Go函数和类型。然而，一旦写好了代码，插件就可以以一致的方式复用这些代码。另外，可以不必担心使用第一种设计模式时可能会遇到的Lua依赖问题（当然，插件作者总是有可能使用第三方库并破坏某些东西）。
+1. 调用 Lua 插件中的单一入口点，让插件通过其他 Lua 包去调用任何辅助方法（比如发出 HTTP 请求所需的那些）。这样主程序会很简单，但会降低可移植性，还可能让依赖管理变成一场噩梦。例如，如果某个 Lua 插件需要一个没有作为 Lua 核心包安装的第三方依赖，会怎么样？把插件移到另一个系统上时，它就会失效。同样，如果两个插件需要同一个包的不同版本，又该怎么办？
+2. 在主程序中，把辅助函数（例如 `net/http` 包中的函数）封装起来，对外暴露一个外观（façade），插件通过它与主程序交互。当然，这需要你编写大量代码来暴露所有的 Go 函数和类型。不过，代码一旦写好，插件就能以一致的方式复用它。此外，你多少可以不必担心使用第一种设计模式时会遇到的 Lua 依赖问题（当然，插件作者仍有可能使用第三方库而把某些东西弄坏）。
 
-本节剩余的部分中将使用第二种设计模式。封装Go函数，暴露接口以使Lua插件可访问。这是这两种解决方案中比较好的（还有，_façade_ 这个词听起来就像在构建非常精彩的东西）。
+本节余下的部分将采用第二种设计模式：封装你的 Go 函数，暴露出一个 Lua 插件可以访问的外观。这是两种方案中较好的一种（而且，façade 这个词听起来就像你在构建什么非常高级的东西）。
 
-在这个练习期间，加载和运行插件的引导核心Go代码保存在单个文件中。为了简单起见，我们特别删除了 [https://github.com/yuin/gopher-lua/](https://github.com/yuin/gopher-lua/) 示例中使用的一些模式。我们觉得一些模式（像使用用户定义的类型）降低了代码的可读性。在实际的实现中，为了更好的灵活性，更可能希望加入这些模式。同样也想加入大量的错误和类型检查。
+在这个练习中，加载并运行插件的引导性核心 Go 代码都放在一个文件里。为了简单起见，我们特意去掉了 `https://github.com/yuin/gopher-lua/` 示例中使用的一些模式，因为我们觉得其中一些模式（比如使用用户自定义类型）会降低代码的可读性。在实际实现中，为了获得更好的灵活性，你很可能会想采用其中的一些模式，也会想加入更完善的错误检查和类型检查。
 
-主程序定义函数来发布 GET 和 HEAD HTTP 请求，使用Lua虚拟机（VM）注册这些函数，然后从已定义的插件目录中加载并执行Lua脚本。构建和上一节一样的 Tomcat 密码猜测插件，所以能够比较这两个版本。
+你的主程序将定义发出 HTTP GET 和 HEAD 请求的函数，把这些函数注册到 Lua 虚拟机（VM）中，然后从指定的插件目录加载并执行 Lua 脚本。你将构建与上一节相同的 Tomcat 密码猜测插件，这样就能对比两个版本。
 
-### 创建 **head\(\) HTTP** 函数
+### 创建 `head()` HTTP 函数
 
-从主程序开始。首先来看下 head\(\) HTTP 函数，该函数对 Go的 `net/http` 包的调用进行了封装（清单10-4）。
+从主程序开始。首先来看 `head()` HTTP 函数，它封装了对 Go `net/http` 包的调用（清单 10-4）。
 
 ```go
-func head(l *lua.LState) int {
-    var (
-        host string
-        port uint64
-        path string
-        resp *http.Response
-        err  error
-        url  string
-    )
-    host = l.CheckString(1)
-    port = uint64(l.CheckInt64(2))
-    path = l.CheckString(3)
-    url = fmt.Sprintf("http://%s:%d/%s", host, port, path)
-    if resp, err = http.Head(url); err != nil {
-        l.Push(lua.LNumber(0))
-        l.Push(lua.LBool(false))
-        l.Push(lua.LString(fmt.Sprintf("Request failed: %s", err)))
-        return 3
-    }
-    l.Push(lua.LNumber(resp.StatusCode))
-    l.Push(lua.LBool(resp.Header.Get("WWW-Authenticate") != ""))
-    l.Push(lua.LString(""))
-    return 3
+func head(l *lua.LState ❶) int {
+	var (
+		host string
+		port uint64
+		path string
+		resp *http.Response
+		err  error
+		url  string
+	)
+	❷ host = l.CheckString(1)
+	port = uint64(l.CheckInt64(2))
+	path = l.CheckString(3)
+	url = fmt.Sprintf("http://%s:%d/%s", host, port, path)
+	if resp, err = http.Head(url); err != nil {
+		❸ l.Push(lua.LNumber(0))
+		l.Push(lua.LBool(false))
+		l.Push(lua.LString(fmt.Sprintf("Request failed: %s", err)))
+		❹ return 3
+	}
+	❺ l.Push(lua.LNumber(resp.StatusCode))
+	l.Push(lua.LBool(resp.Header.Get("WWW-Authenticate") != ""))
+	l.Push(lua.LString(""))
+	❻ return 3
 }
 ```
 
-清单 10-4: 创建Lua使用的 _head\(\)_ 函数 \([https://github.com/blackhat-go/bhg](https://github.com/blackhat-go/bhg) /ch-10/lua-core/cmd/scanner/main.go/\)
+*清单 10-4：为 Lua 创建 `head()` 函数（[/ch-10/lua-core/cmd/scanner/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/lua-core/cmd/scanner/main.go)）*
 
-首先要注意的是，`head()` 函数的参数为 `lua.LState` 对象的指针，且返回一个 `int` 值。这是希望向Lua VM注册的任何函数的预期签名。`lua.LState` 维护VM的运行状态，包括从Go传给Lua的参数和返回值，一会就能看到。因为返回值在`lua.LState` 实例中，`int` 类型表示返回值的数量。这样，Lua 插件就能够读取和使用返回值。
+首先要注意，`head()` 函数接收一个指向 `lua.LState` 对象的指针，并返回一个 `int` ❶。这是任何要注册到 Lua VM 的函数所需的签名。`lua.LState` 类型维护着 VM 的运行状态，包括传入 Lua 的参数和从 Go 返回的值，稍后你就会看到。由于返回值包含在 `lua.LState` 实例中，`int` 返回类型表示返回值的个数。这样，你的 Lua 插件就能读取并使用这些返回值。
 
-因为 `lua.LState` 对象 `l` 中包含传入到函数中的参数，通过调用 `l.CheckString()` 和 `l.CheckInt64()` 读取数据。（尽管本例中不需要，但是其他Check\*函数存在容纳其他预期的数据类型。这些函数接收一个充当参数索引的整数值。和Go的切片索引从0开始的不一样，Lua的索引从1开始。因此，调用 `l.CheckString(1)` 获取的是第一个参数，本例中期望是string类型。为每一个期望的参数这样操作，使用期望值的合适的索引。对于head\(\)`函数，Lua调用`head\(host, port, path\)`，该函数的参数`host`和`path`是字符串类型，`port\` 是整数类型。在更灵活的实现中，需要在这里进行额外的检查，以确保提供的数据是有效的。
+由于 `lua.LState` 对象 `l` 包含传给函数的所有参数，你通过调用 `l.CheckString()` 和 `l.CheckInt64()` 来读取数据 ❷。（虽然我们的示例用不到，但还有其他 `Check*` 函数，用来处理其他预期的数据类型。）这些函数接收一个整数值，作为所需参数的索引。与从 0 开始索引的 Go 切片不同，Lua 的索引从 1 开始。因此，调用 `l.CheckString(1)` 会获取 Lua 函数调用中提供的第一个参数，并期望它是字符串。你对每个预期的参数都这样做，传入预期值对应的正确索引。对于 `head()` 函数，你期望 Lua 以 `head(host, port, path)` 的形式调用它，其中 `host` 和 `path` 是字符串，`port` 是整数。在更健壮的实现中，你需要在这里增加额外的检查，确保提供的数据有效。
 
-该函数继续发出HTTP HEAD 请求和执行以下错误检查。为了给Lua的调用者返回值，通过调用 `l.Push()` 将值压栈到 `lua.LState` 中，并向其传递一个满足 `lua.LValue` 接口类型的对象。`gopher-lua` 包中有几种实现该接口的类型，例如，只需调用 `lua.Number(0)` 和`lua.Bool(false)` 就能创建数值和布尔返回类型。
+函数接着发出 HTTP HEAD 请求并做一些错误检查。为了向 Lua 调用方返回值，你调用 `l.Push()`，传入一个满足 `lua.LValue` 接口类型的对象，把值压入 `lua.LState` ❸。`gopher-lua` 包中有好几种实现该接口的类型，例如只需调用 `lua.LNumber(0)` 和 `lua.LBool(false)`，就能创建数值和布尔类型的返回值。
 
-本例中返回3个值。第一个是HTTP状态码，第二个是确定是否服务器需要基础认证，第三个是错误信息。如果有错误时就将状态码设置为0。然后返回3，表示压栈到 LState 中的元素数量。如果调用 `http.Head()` 没有错误，将返回值即有效的状态码压栈到 LState，然后检查基础认证后返回3。
+在这个例子中，你返回三个值：第一个是 HTTP 状态码，第二个表示服务器是否需要基本认证，第三个是错误信息。我们选择在发生错误时把状态码设为 0。然后返回 3，也就是你压入 `LState` 实例的元素个数 ❹。如果调用 `http.Head()` 没有产生错误，就把返回值压入 `LState` ❺，这次带上有效的状态码，然后检查基本认证并返回 3 ❻。
 
-### 创建 **get\(\)** 函数
+### 创建 `get()` 函数
 
-接下来创建 `get()` 函数，像前面例子那样封装 `net/http package` 的函数。但是，在这种情况下要发出HTTP GET请求。除此之外，通过向目标端点发出HTTP请求， `get()` 函数使用和 `head()` 函数相似的结构。键入清单10-5中的代码。
+接下来创建 `get()` 函数，它和前面的例子一样，封装 `net/http` 包的功能，不过这次发出的是 HTTP GET 请求。除此之外，`get()` 函数与 `head()` 函数一样，都是向目标端点发出 HTTP 请求，结构相当相似。输入清单 10-5 中的代码。
 
 ```go
 func get(l *lua.LState) int {
-    var (
-        host     string
-        port     uint64
-        username string
-        password string
-        path     string
-        resp     *http.Response
-        err      error
-        url      string
-        client   *http.Client
-        req      *http.Request
-    )
-    host = l.CheckString(1)
-    port = uint64(l.CheckInt64(2))
-    username = l.CheckString(3)
-    password = l.CheckString(4)
-    path = l.CheckString(5)
-    url = fmt.Sprintf("http://%s:%d/%s", host, port, path)
-    client = new(http.Client)
-    if req, err = http.NewRequest("GET", url, nil); err != nil {
-        l.Push(lua.LNumber(0))
-        l.Push(lua.LBool(false))
-        l.Push(lua.LString(fmt.Sprintf("Unable to build GET request: %s", err)))
-        return 3
-    }
-    if username != "" || password != "" {
-        // Assume Basic Auth is required since user and/or password is set
-        req.SetBasicAuth(username, password)
-    }
-    if resp, err = client.Do(req); err != nil {
-        l.Push(lua.LNumber(0))
-        l.Push(lua.LBool(false))
-        l.Push(lua.LString(fmt.Sprintf("Unable to send GET request: %s", err)))
-        return 3
-    }
-    l.Push(lua.LNumber(resp.StatusCode))
-    l.Push(lua.LBool(false))
-    l.Push(lua.LString(""))
-    return 3
+	var (
+		host     string
+		port     uint64
+		username string
+		password string
+		path     string
+		resp     *http.Response
+		err      error
+		url      string
+		client   *http.Client
+		req      *http.Request
+	)
+	host = l.CheckString(1)
+	port = uint64(l.CheckInt64(2))
+	❶ username = l.CheckString(3)
+	password = l.CheckString(4)
+	path = l.CheckString(5)
+	url = fmt.Sprintf("http://%s:%d/%s", host, port, path)
+	client = new(http.Client)
+	if req, err = http.NewRequest("GET", url, nil); err != nil {
+		l.Push(lua.LNumber(0))
+		l.Push(lua.LBool(false))
+		l.Push(lua.LString(fmt.Sprintf("Unable to build GET request: %s", err)))
+		return 3
+	}
+	if username != "" || password != "" {
+		// Assume Basic Auth is required since user and/or password is set
+		req.SetBasicAuth(username, password)
+	}
+	if resp, err = client.Do(req); err != nil {
+		l.Push(lua.LNumber(0))
+		l.Push(lua.LBool(false))
+		l.Push(lua.LString(fmt.Sprintf("Unable to send GET request: %s", err)))
+		return 3
+	}
+	l.Push(lua.LNumber(resp.StatusCode))
+	l.Push(lua.LBool(false))
+	l.Push(lua.LString(""))
+	return 3
 }
 ```
 
-清单 10-5: 创建Lua使用的 _get\(\)_ 函数 \([https://github.com/blackhat-go/bhg/ch-10/lua-core/cmd/scanner/main.go/](https://github.com/blackhat-go/bhg/ch-10/lua-core/cmd/scanner/main.go/)\)
+*清单 10-5：为 Lua 创建 `get()` 函数（[/ch-10/lua-core/cmd/scanner/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/lua-core/cmd/scanner/main.go)）*
 
-和 `head()` 的实现非常类似，`get()` 函数也返回3个值：状态码，表示要访问的系统是否需要基本身份验证的值，错误信息。这两个函数唯一不同的地方是，`get()` 接受额外的两个字符串参数：用户名和密码。如果有一个不为空字符串，就假定必须执行基础认证。
+与 `head()` 的实现非常相似，`get()` 函数同样返回三个值：状态码、表示要访问的系统是否需要基本认证的值，以及错误信息。这两个函数唯一真正的区别是，`get()` 函数接收两个额外的字符串参数：用户名和密码 ❶。只要其中任何一个不是空字符串，就假定需要执行基本认证。
 
-现在，可能会认为实现有些奇怪，几乎一点也不符合插件系统的灵活性，复用性，可移植性。这些函数似乎是针对非常特定的用例而设计的——即，对基础认证的检查——而不是通用的目的。毕竟，为什么不返回响应体或HTTP头？同样地，例如，为什么不接受更鲁棒的参数设置cookie，其他的HTTP头，或者发送带有body的POST请求？
+现在，你们中有些人可能在想，这样的实现特定得有些奇怪，几乎抵消了插件系统的灵活性、可复用性和可移植性。这些函数仿佛是为某个非常具体的用例（即检查基本认证）而设计的，而不是通用的。毕竟，为什么不返回响应体或 HTTP 头呢？同样，比如说，为什么不接受更完善的参数来设置 cookie、其他 HTTP 头，或者发出带请求体的 POST 请求呢？
 
-答案是 _Simplicity_ 。该实现可作为构建更强大的解决方案的起点。但是，创建该解决方案是一项更有意义的努力，并且可能在过多的关注实现细节时失去代码的目的。相反，选择以更基础的，更不灵活的方式来实现，以使一般的、基础的概念更容易理解。改进的实现可能暴露出复杂的用户定义类型，这些类型可以更好地表示例如 `http.Request` 和 `http.Response` 类型的整体。然后，可以简化函数签名，减少接受和返回的参数的数量，而不是从Lua接受并返回多个参数。我们鼓励将此挑战作为练习来完成，将代码更改为接受和返回用户定义的结构，而不是原始类型。
+答案是简单。这里的实现可以作为构建更健壮方案的起点。然而，创建那样的方案是一项更大的工作，而且在摸索实现细节的过程中，你很可能会迷失代码的目的。因此，我们选择用更基础、更不灵活的方式来实现，让通用的基础概念更容易理解。改进后的实现很可能会暴露复杂的用户自定义类型，用来更完整地表示例如 `http.Request` 和 `http.Response` 类型。这样，你就不必从 Lua 接收和返回多个参数，而可以简化函数签名，减少接收和返回的参数数量。我们鼓励你把这个挑战当作练习来完成，修改代码，使其接收和返回用户自定义的结构体，而不是原始类型。
 
-### 向Lua VM注册函数
+### 向 Lua VM 注册函数
 
-到现在为止，已经围绕要使用的必要 `net/http` 调用实现了封装函数，并创建了这些函数，以便 `gopher-lua` 可以使用它们。但是，实际上需要向Lua VM注册这些函数。清单10-6中是集中注册处理函数。
+到目前为止，你已经围绕要使用的 `net/http` 调用实现了封装函数，并创建了这些函数，以便 `gopher-lua` 可以使用它们。不过，你还需要把这些函数真正注册到 Lua VM 中。清单 10-6 中的函数集中完成这一注册过程。
 
 ```go
-const LuaHttpTypeName = "http"
+❶ const LuaHttpTypeName = "http"
 func register(l *lua.LState) {
-    mt := l.NewTypeMetatable(LuaHttpTypeName) wl.SetGlobal("http", mt)
-    // static attributes
-    l.SetField(mt, "head", l.NewFunction(head))
-    l.SetField(mt, "get", l.NewFunction(get)) 
+	❷ mt := l.NewTypeMetatable(LuaHttpTypeName)
+	❸ l.SetGlobal("http", mt)
+	// static attributes
+	❹ l.SetField(mt, "head", l.NewFunction(head))
+	l.SetField(mt, "get", l.NewFunction(get))
 }
 ```
 
-清单 10-6: 向 Lua 注册插件 \([https://github.com/blackhat-go/bhg/ch-10/lua-core/cmd/scanner/main.go/](https://github.com/blackhat-go/bhg/ch-10/lua-core/cmd/scanner/main.go/)\)
+*清单 10-6：向 Lua 注册插件（[/ch-10/lua-core/cmd/scanner/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/lua-core/cmd/scanner/main.go)）*
 
-首先定义惟一地标识在Lua中创建的命名空间的常量。在本例中，使用的是 `http`，因为这实际上是要暴露的功能。在 `register()` 函数中，接受一个 `lua.LState` 指针，使用命名空间常量通过调用 `l.NewTypeMetatable()` 创建一个新的Lua类型。使用这个元表来跟踪Lua可用的类型和函数。
+首先定义一个常量，用来唯一标识你在 Lua 中创建的命名空间 ❶。这里使用 `http`，因为这正是你要暴露的功能。在 `register()` 函数中，接收一个指向 `lua.LState` 的指针，并使用这个命名空间常量，通过调用 `l.NewTypeMetatable()` 创建一个新的 Lua 类型 ❷。你将用这个元表（metatable）来跟踪 Lua 可用的类型和函数。
 
-然后在元表中注册了全局名称 `http` 。这使得http隐式包名对 **Lua VM** 可用。在同一个元表中，同样通过调用 `l.SetField()` 注册两个字段。这就是定义的两个在 `http` 命名空间下可用的静态函数 `head()` 和 `get()` 。由于它们是静态的，在Lua中可以直接通过 `http.get() 和 http .head()` 调用它们，而不用创建 `http` 类型的实例。
+然后，在元表上注册全局名称 `http` ❸。这使得 `http` 这个隐式的包名对 Lua VM 可用。在同一个元表上，你还通过调用 `l.SetField()` 注册了两个字段 ❹，也就是定义了两个在 `http` 命名空间下可用的静态函数 `head()` 和 `get()`。由于它们是静态的，在 Lua 中可以直接通过 `http.get()` 和 `http.head()` 调用，而不必创建 `http` 类型的实例。
 
-正如在 `SetField()` 调用中注意到的那样，第三个参数是处理Lua调用的目标函数。在本例中是前面已经实现了的 `get()` 和 `head()` 函数。它们被封装在对 `l.NewFunction()` 的调用中，该函数参数为 `func(*LState) int` 形式的函数， 这就是定义`get()`和`head()`函数的形式。它们返回 `*lua.LFunction` 。由于介绍了许多数据类型，并且您可能不熟悉gopher-lua，所以这可能有点让人不知所措。只需明白一点，该函数注册全局命名空间和函数名称，并在这些函数名称和Go函数之间创建映射。
+正如你在 `SetField()` 调用中可能注意到的，第三个参数是处理 Lua 调用的目标函数，在这里就是你之前实现的 `get()` 和 `head()` 函数。它们被包在对 `l.NewFunction()` 的调用中，该函数接收形如 `func(*LState) int` 的函数，这正是你定义 `get()` 和 `head()` 的形式，并返回 `*lua.LFunction`。由于我们一下子引入了许多数据类型，而你可能对 `gopher-lua` 还不熟悉，这部分可能会有点让人应接不暇。只需明白一点：这个函数注册了全局命名空间和函数名，并在这些函数名与你的 Go 函数之间建立了映射。
 
-### 编写**Main**函数
+### 编写 `main()` 函数
 
-最后创建 `main()` 函数，该函数将协调注册过程并执行该插件（清单 10-7）。
+最后，你需要创建 `main()` 函数，由它来协调注册过程并执行插件（清单 10-7）。
 
 ```go
-const PluginsDir = "../../plugins"
+❶ const PluginsDir = "../../plugins"
 
 func main() {
-    var (
-        l     *lua.LState
-        files []os.FileInfo
-        err   error
-        f     string
-    )
-    l = lua.NewState()
-    defer l.Close()
-    register(l)
-    if files, err = ioutil.ReadDir(PluginsDir); err != nil {
-        log.Fatalln(err)
-    }
+	var (
+		l     *lua.LState
+		files []os.FileInfo
+		err   error
+		f     string
+	)
+	❷ l = lua.NewState()
+	defer l.Close()
+	❸ register(l)
+	❹ if files, err = ioutil.ReadDir(PluginsDir); err != nil {
+		log.Fatalln(err)
+	}
 
-    for idx := range files {
-        fmt.Println("Found plugin: " + files[idx].Name())
-        f = fmt.Sprintf("%s/%s", PluginsDir, files[idx].Name())
-        if err := l.DoFile(f); err != nil {
-            log.Fatalln(err)
-        }
-    }
+	❺ for idx := range files {
+		fmt.Println("Found plugin: " + files[idx].Name())
+		f = fmt.Sprintf("%s/%s", PluginsDir, files[idx].Name())
+		❻ if err := l.DoFile(f); err != nil {
+			log.Fatalln(err)
+		}
+	}
 }
 ```
 
-清单 10-7: 注册并调用 Lua 插件 \([https://github.com/blackhat-go/bhg/ch-10/lua-core/cmd/scanner/main.go/](https://github.com/blackhat-go/bhg/ch-10/lua-core/cmd/scanner/main.go/)\)
+*清单 10-7：注册并调用 Lua 插件（[/ch-10/lua-core/cmd/scanner/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-10/lua-core/cmd/scanner/main.go)）*
 
-如同在Go的例子中的 `main()` 函数，硬编码了加载插件的路径。在 `main()` 函数中，调用 `lua.NewState()` 创建 `*lua.LState` 实例。`lua.NewState()` 实例是设置Lua VM的关键项，注册函数和类型，并且执行任意的Lua脚本。然后将该指针传递给之前创建的 `register()` 函数，该函数在状态上注册自定义的http名称空间和函数。读取插件目录中的内容，循环遍历目录的每一个文件。对每一个文件调用 `l.DoFile(f)` ，`f` 是文件的绝对路径。这个调用在注册自定义类型和函数的Lua状态中执行文件的内容。本质上，`DoFile()` 是`gopher-lua` 执行整个文件的方式，就好像执行独立的Lua脚本一样。
+和 Go 示例中的 `main()` 函数一样，你硬编码了加载插件的目录位置 ❶。在 `main()` 函数中，调用 `lua.NewState()` 创建一个新的 `*lua.LState` 实例 ❷。这个实例是搭建 Lua VM、注册函数和类型、执行任意 Lua 脚本所需的关键对象。然后把这个指针传给你之前创建的 `register()` 函数 ❸，它会在该状态上注册自定义的 `http` 命名空间和函数。接着读取插件目录的内容 ❹，遍历目录中的每个文件 ❺。对每个文件调用 `l.DoFile(f)` ❻，其中 `f` 是文件的绝对路径（译注：原文如此；配套源码中 `PluginsDir` 是相对路径，`f` 实际是由它拼出的相对路径）。这个调用会在已注册了自定义类型和函数的 Lua 状态中执行文件内容。本质上，`DoFile()` 是 `gopher-lua` 提供的方式，让你能像执行独立的 Lua 脚本一样执行整个文件。
 
 ### 创建插件脚本
 
-现在让我们看一下用Lua编写的Tomcat插件脚本（清单 10-8）。
+现在来看看用 Lua 编写的 Tomcat 插件脚本（清单 10-8）。
 
 ```lua
 usernames = {"admin", "manager", "tomcat"}
 passwords = {"admin", "manager", "tomcat", "password"}
 
-status, basic, err = http.head("10.0.1.20", 8080, "/manager/html")
+status, basic, err = http.head("10.0.1.20", 8080, "/manager/html") ❶
 if err ~= "" then
     print("[!] Error: "..err)
     return
@@ -438,7 +448,7 @@ end
 print("[+] Endpoint requires Basic Auth. Proceeding with password guessing")
 for i, username in ipairs(usernames) do
     for j, password in ipairs(passwords) do
-        status, basic, err = http.get("10.0.1.20", 8080, username, password, "/manager/html")
+        status, basic, err = http.get("10.0.1.20", 8080, username, password, "/manager/html") ❷
         if status == 200 then
             print("[+] Found creds - "..username..":"..password)
             return
@@ -447,30 +457,29 @@ for i, username in ipairs(usernames) do
 end
 ```
 
-清单 10-8: Tomcat 密码猜测Lua插件 \([https://github.com/blackhat-go/bhg/ch-10/lua-core/plugins/tomcat.lua/](https://github.com/blackhat-go/bhg/ch-10/lua-core/plugins/tomcat.lua/)\)
+*清单 10-8：用于 Tomcat 密码猜测的 Lua 插件（[/ch-10/lua-core/plugins/tomcat.lua](https://github.com/blackhat-go/bhg/blob/master/ch-10/lua-core/plugins/tomcat.lua)）*
 
-不必太担心漏洞检查逻辑。实际上和用Go所创建的插件的逻辑一样的；通过使用HEAD请求对应用程序进行指纹识别后，它将对Tomcat Manager门户执行基本的密码猜测。着重说两个有趣的地方。
+不必太在意漏洞检查的逻辑。它与你用 Go 创建的插件逻辑基本相同：先用 HEAD 请求对应用程序做指纹识别，再对 Tomcat Manager 入口执行基本的密码猜测。我们重点说明其中两处值得注意的地方。
 
-第一个调用 `http.head("10.0.1.20", 8080, "/manager/html")` 。根据在状态元表上的全局和字段注册，可以对 `http.head()` 函数发出调用，而不会收到Lua错误。另外，提供了 `head()` 函数从 `LState` 实例读取的三个参数。Lua调用需要三个返回值，它们与退出Go函数之前压栈到 `LState` 的数字和类型一致。
+第一处是调用 `http.head("10.0.1.20", 8080, "/manager/html")` ❶。根据你在状态元表上做的全局和字段注册，你可以调用名为 `http.head()` 的函数而不会收到 Lua 错误。此外，你为这次调用提供了 `head()` 函数要从 `LState` 实例中读取的三个参数。这次 Lua 调用期望得到三个返回值，它们的数量和类型，与你退出 Go 函数之前压入 `LState` 的值一致。
 
-第二个是调用 `http.get()` ，和调用 `http.head()` 相似。唯一不同的地方是传递用户名和密码给 `http.get()` 函数。如果参考用Go实现的 `get()` 函数，也是从 `LState` 实例中读取这两个额外的字符串。
+第二处是调用 `http.get()` ❷，与调用 `http.head()` 类似。唯一真正的区别是，你向 `http.get()` 函数传入了用户名和密码参数。回头看你用 Go 实现的 `get()` 函数，就会发现我们正是从 `LState` 实例中读取这两个额外的字符串。
 
-### 测试Lua插件
+### 测试 Lua 插件
 
-这个示例并不完美，可以从其他设计注意事项获得好处。但是，与大多数攻击工具一样，最重要的是它可以工作并解决问题。运行代码证明它确实可以按预期工作：
+这个示例并不完美，还可以从其他设计考量中获益。但和大多数攻击性工具一样，最重要的是它能工作并解决问题。运行代码即可证明它确实按预期工作：
 
-```sh
+```bash
 $ go run main.go
 Found plugin: tomcat.lua
-[+] Endpoint requires Basic Auth. Proceeding with password guessing 
+[+] Endpoint requires Basic Auth. Proceeding with password guessing
 [+] Found creds - tomcat:tomcat
 ```
 
-现在有了一个基本的工作示例，我们鼓励您通过实现用户定义的类型来改进代码，以便不用在函数间传递冗长的参数列表。这样的话，可能需要暴露注册结构体实例的方法，是否在Lua中设置和获取值，或者用于在特定的实例上调用方法。当完成这些工作时，会注意到代码会变得更复杂，这是因为以Lua友好的方式封装了大量的Go的功能。
+现在你有了一个基本可用的示例，我们鼓励你实现用户自定义类型来改进设计，这样就不必在函数之间传递冗长的参数列表。为此，你可能需要研究如何在结构体上注册实例方法，用来在 Lua 中设置和获取值，或者在特定的实例上调用方法。在这个过程中你会发现，代码会变得复杂得多，因为你要以对 Lua 友好的方式封装大量 Go 功能。
 
 ## 总结
 
-和很多的设计决策一样，解决问题有多种方法。无论使用Go原生插件系统，还是像Lua这样的替代语言，必须要权衡利弊。但是不管采用什么方法，可以轻松地扩展Go以创建丰富的安全框架，特别是由于添加了原生插件系统。
+和许多设计决策一样，解决问题的办法不止一种。无论是使用 Go 原生的插件系统，还是 Lua 这样的替代语言，你都必须权衡利弊。但不管采用哪种方式，你都可以轻松地扩展 Go 来构建功能丰富的安全框架，尤其是在它加入了原生插件系统之后。
 
-下一章中，将要解决密码学的丰富主题。我们将演示各种实现和用例，然后构建一个RC2对称密钥暴力破解器。
-
+在下一章中，我们将探讨内容丰富的密码学主题，演示各种实现和用例，然后构建一个 RC2 对称密钥暴力破解器。

