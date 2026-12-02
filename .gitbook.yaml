@@ -1,0 +1,20 @@
+root: ./
+
+structure:
+  readme: README.md
+  summary: SUMMARY.md
+
+redirects:
+  ch2-tcp-scanners-and-proxies: ch-2/ch2-tcp-scanners-and-proxies.md
+  ch3-http-clients-and-remote-interaction-with-tools: ch-3/ch3-http-clients-and-remote-interaction-with-tools.md
+  ch4-http-servers-routing-and-middleware: ch-4/ch4-http-servers-routing-and-middleware.md
+  ch5-exploiting-dns: ch-5/ch5-exploiting-dns.md
+  ch6-interacting-with-smb-and-ntlm: ch-6/ch6-interacting-with-smb-and-ntlm.md
+  ch7-abusing-databases-and-filesystems: ch-7/ch7-abusing-databases-and-filesystems.md
+  ch8-raw-packet-processing: ch-8/ch8-raw-packet-processing.md
+  ch9-writing-and-porting-exploit-code: ch-9/ch9-writing-and-porting-exploit-code.md
+  ch10-go-plugins-and-extendable-tools: ch-10/ch10-go-plugins-and-extendable-tools.md
+  ch11-implementing-and-attacking-cryptography: ch-11/ch11-implementing-and-attacking-cryptography.md
+  ch12-window-system-interaction-and-analysis: ch-12/ch12-Window-System-Interaction-and-Analysis.md
+  ch13-hiding-data-with-steganography: ch-13/ch13-Hiding-Data-with-Steganography.md
+  ch14-building-a-command-and-control-rat: ch-14/ch14-BUILDING-A-COMMAND-AND-CONTROL-RAT.md
